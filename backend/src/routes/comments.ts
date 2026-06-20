@@ -6,9 +6,8 @@ const router = Router();
 
 router.get('/:docId', authenticateToken, (req: AuthRequest, res: Response) => {
   const { docId } = req.params;
-  const userId = req.user!.id;
 
-  const doc = db.prepare('SELECT id FROM docs WHERE id = ? AND user_id = ?').get(docId, userId);
+  const doc = db.prepare('SELECT id FROM docs WHERE id = ?').get(docId);
   if (!doc) {
     res.status(404).json({ error: '文档不存在' });
     return;
@@ -36,7 +35,7 @@ router.post('/', authenticateToken, (req: AuthRequest, res: Response) => {
     return;
   }
 
-  const doc = db.prepare('SELECT id FROM docs WHERE id = ? AND user_id = ?').get(doc_id, userId);
+  const doc = db.prepare('SELECT id FROM docs WHERE id = ?').get(doc_id);
   if (!doc) {
     res.status(404).json({ error: '文档不存在' });
     return;

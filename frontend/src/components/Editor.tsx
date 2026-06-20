@@ -4,7 +4,7 @@ import { marked } from 'marked'
 import debounce from 'lodash.debounce'
 import type { editor } from 'monaco-editor'
 import { useCRDT } from '../hooks/useCRDT'
-import type { CursorPosition } from '../hooks/useSocket'
+import type { CursorPosition, RemoteCursor } from '../hooks/useSocket'
 
 interface EditorProps {
   docId: string
@@ -12,6 +12,8 @@ interface EditorProps {
   initialTitle?: string
   onSave?: (content: string, title: string) => void
   onContentChange?: (content: string) => void
+  remoteCursors?: RemoteCursor[]
+  currentUserId?: number
   collaboration?: {
     sendYjsUpdate: (docId: number | string, update: Uint8Array) => void
     sendCursorPosition: (docId: number | string, position: CursorPosition) => void
@@ -20,8 +22,10 @@ interface EditorProps {
   }
 }
 
-function EditorComponent({ docId, initialContent = '', initialTitle = '未命名文档', onSave, onContentChange, collaboration }: EditorProps) {
+function EditorComponent({ docId, initialContent = '', initialTitle = '未命名文档', onSave, onContentChange, remoteCursors = [], currentUserId, collaboration }: EditorProps) {
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null)
+  const decorationsRef = useRef<string[]>([])
+  const contentWidgetsRef = useRef<Map<string, editor.IContentWidget>>(new Map())
   const [title, setTitle] = useState(initialTitle)
   const [content, setContent] = useState(initialContent)
   const [saved, setSaved] = useState(true)
@@ -45,6 +49,125 @@ function EditorComponent({ docId, initialContent = '', initialTitle = '未命名
     setIsDark(isDarkMode)
   }, [])
 
+  const renderRemoteCursors = useCallback(() => {
+    const editor = editorRef.current
+    if (!editor) return
+
+    const filteredCursors = remoteCursors.filter((c) => c.userId !== currentUserId)
+
+    const oldWidgetKeys = new Set(contentWidgetsRef.current.keys())
+    const newWidgetKeys = new Set(filteredCursors.map((c) => String(c.socketId)))
+
+    oldWidgetKeys.forEach((key) => {
+      if (!newWidgetKeys.has(key)) {
+        const widget = contentWidgetsRef.current.get(key)
+        if (widget) {
+          editor.removeContentWidget(widget)
+          contentWidgetsRef.current.delete(key)
+        }
+      }
+    })
+
+    const newDecorations: editor.IModelDeltaDecoration[] = filteredCursors.map((cursor) => {
+      const { line, column } = cursor.position
+      const widgetKey = String(cursor.socketId)
+
+      if (!contentWidgetsRef.current.has(widgetKey)) {
+        const domNode = document.createElement('div')
+        domNode.style.position = 'absolute'
+        domNode.style.top = '-20px'
+        domNode.style.left = '0'
+        domNode.style.whiteSpace = 'nowrap'
+        domNode.style.padding = '2px 6px'
+        domNode.style.borderRadius = '3px'
+        domNode.style.fontSize = '11px'
+        domNode.style.fontWeight = '500'
+        domNode.style.color = '#fff'
+        domNode.style.backgroundColor = cursor.color
+        domNode.style.pointerEvents = 'none'
+        domNode.style.zIndex = '1000'
+        domNode.style.boxShadow = '0 1px 3px rgba(0,0,0,0.3)'
+        domNode.textContent = cursor.username
+
+        const lineHeight = 20
+        const cursorLine = document.createElement('div')
+        cursorLine.style.position = 'absolute'
+        cursorLine.style.top = '0'
+        cursorLine.style.left = '0'
+        cursorLine.style.width = '2px'
+        cursorLine.style.height = `${lineHeight}px`
+        cursorLine.style.backgroundColor = cursor.color
+        cursorLine.style.pointerEvents = 'none'
+        cursorLine.style.zIndex = '999'
+
+        const container = document.createElement('div')
+        container.style.position = 'relative'
+        container.appendChild(cursorLine)
+        container.appendChild(domNode)
+
+        const widget: editor.IContentWidget = {
+          getId: () => `remote-cursor-${widgetKey}`,
+          getDomNode: () => container,
+          getPosition: () => ({
+            position: { lineNumber: line, column },
+            preference: [monaco.editor.ContentWidgetPositionPreference.EXACT],
+          }),
+        }
+        editor.addContentWidget(widget)
+        contentWidgetsRef.current.set(widgetKey, widget)
+      } else {
+        const widget = contentWidgetsRef.current.get(widgetKey)
+        if (widget) {
+          const domNode = widget.getDomNode()
+          if (domNode) {
+            const labelNode = domNode.querySelector('div:nth-child(2)')
+            if (labelNode) {
+              labelNode.textContent = cursor.username
+              labelNode.style.backgroundColor = cursor.color
+            }
+            const cursorNode = domNode.querySelector('div:nth-child(1)')
+            if (cursorNode) {
+              cursorNode.style.backgroundColor = cursor.color
+            }
+          }
+          editor.layoutContentWidget(widget)
+        }
+      }
+
+      return {
+        range: {
+          startLineNumber: line,
+          startColumn: column,
+          endLineNumber: line,
+          endColumn: column,
+        },
+        options: {
+          isWholeLine: false,
+          stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
+        },
+      }
+    })
+
+    decorationsRef.current = editor.deltaDecorations(decorationsRef.current, newDecorations)
+  }, [remoteCursors, currentUserId])
+
+  useEffect(() => {
+    renderRemoteCursors()
+  }, [renderRemoteCursors])
+
+  useEffect(() => {
+    return () => {
+      const editor = editorRef.current
+      if (editor) {
+        contentWidgetsRef.current.forEach((widget) => {
+          editor.removeContentWidget(widget)
+        })
+        contentWidgetsRef.current.clear()
+        decorationsRef.current = editor.deltaDecorations(decorationsRef.current, [])
+      }
+    }
+  }, [])
+
   const handleEditorDidMount: OnMount = (editor) => {
     editorRef.current = editor
     bindEditor(editor)
@@ -52,6 +175,8 @@ function EditorComponent({ docId, initialContent = '', initialTitle = '未命名
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
       handleSave()
     })
+
+    renderRemoteCursors()
   }
 
   const handleSave = useCallback(() => {
@@ -161,6 +286,17 @@ declare const monaco: {
   }
   KeyCode: {
     KeyS: number
+  }
+  editor: {
+    ContentWidgetPositionPreference: {
+      EXACT: any
+    }
+    TrackedRangeStickiness: {
+      NeverGrowsWhenTypingAtEdges: any
+    }
+    EditorOption: {
+      lineHeight: any
+    }
   }
 }
 

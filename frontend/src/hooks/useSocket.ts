@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { io, Socket } from 'socket.io-client'
 import { useAuth } from '../context/AuthContext'
+import { useNotifications } from '../context/NotificationContext'
 import { getUserColor } from '../lib/utils'
-import type { PresenceUser } from '../types'
+import type { PresenceUser, NotificationItem } from '../types'
 
 export interface CursorPosition {
   line: number
@@ -22,6 +23,16 @@ export interface Notification {
   type: 'info' | 'success' | 'warning' | 'error'
   message: string
   timestamp: string
+}
+
+interface NotificationSocketPayload {
+  id: string
+  type: string
+  title: string
+  content: string
+  related_id: number
+  is_read: boolean
+  created_at: string
 }
 
 interface OnlineUserRaw {
@@ -46,6 +57,7 @@ export function useCollaboration(docId: number | string | undefined) {
   const yjsUpdateHandlerRef = useRef<((update: Uint8Array) => void) | null>(null)
   const docSavedHandlerRef = useRef<(() => void) | null>(null)
   const { user, token } = useAuth()
+  const { addNotification } = useNotifications()
 
   const [connected, setConnected] = useState(false)
   const [onlineUsers, setOnlineUsers] = useState<PresenceUser[]>([])
@@ -93,6 +105,7 @@ export function useCollaboration(docId: number | string | undefined) {
     })
 
     socket.on('cursor:position', (data: { userId: number; socketId: string; username: string; position: CursorPosition }) => {
+      if (user && data.userId === user.id) return
       const color = getUserColor(data.userId)
       setRemoteCursors((prev) => {
         const existing = prev.findIndex((c) => c.socketId === data.socketId)
@@ -109,14 +122,30 @@ export function useCollaboration(docId: number | string | undefined) {
       docSavedHandlerRef.current?.()
     })
 
-    socket.on('notification', (data: { type?: 'info' | 'success' | 'warning' | 'error'; message: string }) => {
-      const notification: Notification = {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
-        type: data.type || 'info',
-        message: data.message,
-        timestamp: new Date().toISOString(),
+    socket.on('notification', (data: NotificationSocketPayload | { type?: 'info' | 'success' | 'warning' | 'error'; message: string }) => {
+      if ('title' in data && 'related_id' in data) {
+        const notificationItem: NotificationItem = {
+          id: data.id,
+          type: data.type,
+          title: data.title,
+          content: data.content,
+          relatedId: data.related_id,
+          related_id: data.related_id,
+          isRead: data.is_read,
+          is_read: data.is_read,
+          createdAt: data.created_at,
+          created_at: data.created_at,
+        }
+        addNotification(notificationItem)
+      } else {
+        const notification: Notification = {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+          type: data.type || 'info',
+          message: (data as { message: string }).message,
+          timestamp: new Date().toISOString(),
+        }
+        setNotifications((prev) => [...prev, notification])
       }
-      setNotifications((prev) => [...prev, notification])
     })
 
     const handleBeforeUnload = () => {

@@ -60,8 +60,8 @@ function broadcastOnlineUsers(io: SocketIOServer, docId: number) {
   const users = Array.from(room.users.values()).map((u) => ({
     userId: u.userId,
     username: u.username,
-    displayName: u.displayName,
     socketId: u.socketId,
+    displayName: u.displayName,
   }));
   io.to(`doc:${docId}`).emit('online:users', users);
 }
@@ -118,27 +118,28 @@ export function sendNotification(userId: number, notification: {
 }
 
 function handleCommentMention(data: {
-  mentioned_user_ids: number[];
   doc_id: number;
-  comment_content: string;
-  from_user: { id: number; username: string; display_name?: string };
+  comment_id: number;
+  from_user_id: number;
+  to_user_id: number;
+  content: string;
 }) {
-  const { mentioned_user_ids, doc_id, comment_content, from_user } = data;
+  const { doc_id, comment_id, from_user_id, to_user_id, content } = data;
 
   const doc = db.prepare('SELECT title FROM docs WHERE id = ?').get(doc_id) as any;
   const docTitle = doc?.title || '未命名文档';
-  const fromName = from_user.display_name || from_user.username;
 
-  for (const mentionedUserId of mentioned_user_ids) {
-    if (mentionedUserId === from_user.id) continue;
+  const fromUser = db.prepare('SELECT id, username, display_name FROM users WHERE id = ?').get(from_user_id) as any;
+  const fromName = fromUser?.display_name || fromUser?.username || '用户';
 
-    sendNotification(mentionedUserId, {
-      type: 'mention',
-      title: `${fromName} 在「${docTitle}」中提及了你`,
-      content: comment_content,
-      related_id: doc_id,
-    });
-  }
+  if (to_user_id === from_user_id) return;
+
+  sendNotification(to_user_id, {
+    type: 'mention',
+    title: `${fromName} 在「${docTitle}」中提及了你`,
+    content: content,
+    related_id: doc_id,
+  });
 }
 
 export function initCollaboration(httpServer: HTTPServer) {
@@ -177,7 +178,7 @@ export function initCollaboration(httpServer: HTTPServer) {
     addUserSocketMapping(user.id, socket.id);
 
     socket.on('doc:join', ({ docId }: { docId: number }) => {
-      const existingDoc = db.prepare('SELECT id FROM docs WHERE id = ? AND user_id = ?').get(docId, user.id);
+      const existingDoc = db.prepare('SELECT id FROM docs WHERE id = ?').get(docId);
       if (!existingDoc) {
         socket.emit('error', { message: '文档不存在或无权访问' });
         return;
@@ -241,10 +242,11 @@ export function initCollaboration(httpServer: HTTPServer) {
     });
 
     socket.on('comment:mention', (data: {
-      mentioned_user_ids: number[];
       doc_id: number;
-      comment_content: string;
-      from_user: { id: number; username: string; display_name?: string };
+      comment_id: number;
+      from_user_id: number;
+      to_user_id: number;
+      content: string;
     }) => {
       handleCommentMention(data);
     });

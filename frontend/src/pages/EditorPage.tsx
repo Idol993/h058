@@ -5,6 +5,7 @@ import Sidebar from '../components/Sidebar'
 import CommentPanel from '../components/CommentPanel'
 import PresenceAvatars from '../components/PresenceAvatars'
 import VersionHistory from '../components/VersionHistory'
+import NotificationBell from '../components/NotificationBell'
 import { useCollaboration } from '../hooks/useSocket'
 import { useAuth } from '../context/AuthContext'
 import {
@@ -35,7 +36,7 @@ function EditorPage() {
   const docId = id ? parseInt(id) : null
 
   const collaboration = useCollaboration(docId ?? undefined)
-  const { onlineUsers, connected } = collaboration
+  const { onlineUsers, connected, remoteCursors } = collaboration
 
   useEffect(() => {
     const isDarkMode = document.documentElement.classList.contains('dark')
@@ -192,6 +193,11 @@ function EditorPage() {
           >
             {connected ? '已连接' : '未连接'}
           </span>
+          {currentDoc && (
+            <span className="text-xs px-2 py-0.5 rounded-full bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400 font-medium">
+              v{currentDoc.version}
+            </span>
+          )}
         </div>
         <div className="flex items-center gap-2">
           <Link
@@ -229,6 +235,7 @@ function EditorPage() {
               </svg>
             )}
           </button>
+          <NotificationBell />
           <div className="h-6 w-px bg-gray-200 dark:bg-gray-700 mx-1" />
           <div
             className="w-7 h-7 rounded-full flex items-center justify-center text-white text-xs font-semibold"
@@ -264,6 +271,8 @@ function EditorPage() {
               initialContent={currentDoc.content}
               initialTitle={currentDoc.title}
               onSave={handleSave}
+              remoteCursors={remoteCursors}
+              currentUserId={currentUser?.id}
               collaboration={collaboration}
             />
           ) : (

@@ -98,3 +98,16 @@ export interface SearchResult {
   created_at?: string
   updated_at?: string
 }
+
+export interface NotificationItem {
+  id: string
+  type: string
+  title: string
+  content: string
+  relatedId: number
+  related_id?: number
+  isRead: boolean
+  is_read?: boolean
+  createdAt: string
+  created_at?: string
+}

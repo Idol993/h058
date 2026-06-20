@@ -6,22 +6,31 @@ const router = Router();
 
 router.get('/', authenticateToken, (req: AuthRequest, res: Response) => {
   const { folder_id } = req.query;
-  const userId = req.user!.id;
 
   let docs;
   if (folder_id !== undefined) {
     const fid = folder_id === 'null' ? null : Number(folder_id);
     docs = db
       .prepare(
-        'SELECT id, folder_id, title, is_deleted, created_at, updated_at FROM docs WHERE user_id = ? AND (folder_id = ? OR (? IS NULL AND folder_id IS NULL)) AND is_deleted = 0 ORDER BY updated_at DESC'
+        `SELECT d.id, d.folder_id, d.title, d.is_deleted, d.created_at, d.updated_at, MAX(v.version) as version
+         FROM docs d
+         LEFT JOIN versions v ON d.id = v.doc_id
+         WHERE (d.folder_id = ? OR (? IS NULL AND d.folder_id IS NULL)) AND d.is_deleted = 0
+         GROUP BY d.id
+         ORDER BY d.updated_at DESC`
       )
-      .all(userId, fid, fid);
+      .all(fid, fid);
   } else {
     docs = db
       .prepare(
-        'SELECT id, folder_id, title, is_deleted, created_at, updated_at FROM docs WHERE user_id = ? AND is_deleted = 0 ORDER BY updated_at DESC'
+        `SELECT d.id, d.folder_id, d.title, d.is_deleted, d.created_at, d.updated_at, MAX(v.version) as version
+         FROM docs d
+         LEFT JOIN versions v ON d.id = v.doc_id
+         WHERE d.is_deleted = 0
+         GROUP BY d.id
+         ORDER BY d.updated_at DESC`
       )
-      .all(userId);
+      .all();
   }
 
   res.json({ docs });
@@ -29,11 +38,16 @@ router.get('/', authenticateToken, (req: AuthRequest, res: Response) => {
 
 router.get('/:id', authenticateToken, (req: AuthRequest, res: Response) => {
   const { id } = req.params;
-  const userId = req.user!.id;
 
   const doc = db
-    .prepare('SELECT * FROM docs WHERE id = ? AND user_id = ? AND is_deleted = 0')
-    .get(id, userId) as any;
+    .prepare(
+      `SELECT d.*, MAX(v.version) as version
+       FROM docs d
+       LEFT JOIN versions v ON d.id = v.doc_id
+       WHERE d.id = ? AND d.is_deleted = 0
+       GROUP BY d.id`
+    )
+    .get(id) as any;
 
   if (!doc) {
     res.status(404).json({ error: '文档不存在' });
@@ -62,7 +76,7 @@ router.put('/:id', authenticateToken, (req: AuthRequest, res: Response) => {
   const { title, content, folder_id, yjs_state } = req.body;
   const userId = req.user!.id;
 
-  const existing = db.prepare('SELECT * FROM docs WHERE id = ? AND user_id = ?').get(id, userId) as any;
+  const existing = db.prepare('SELECT * FROM docs WHERE id = ?').get(id) as any;
   if (!existing) {
     res.status(404).json({ error: '文档不存在' });
     return;
@@ -116,15 +130,22 @@ router.put('/:id', authenticateToken, (req: AuthRequest, res: Response) => {
     ).run(Number(id), minVersionToKeep);
   }
 
-  const doc = db.prepare('SELECT * FROM docs WHERE id = ?').get(id);
+  const doc = db
+    .prepare(
+      `SELECT d.*, MAX(v.version) as version
+       FROM docs d
+       LEFT JOIN versions v ON d.id = v.doc_id
+       WHERE d.id = ?
+       GROUP BY d.id`
+    )
+    .get(id);
   res.json({ doc });
 });
 
 router.delete('/:id', authenticateToken, (req: AuthRequest, res: Response) => {
   const { id } = req.params;
-  const userId = req.user!.id;
 
-  const existing = db.prepare('SELECT * FROM docs WHERE id = ? AND user_id = ?').get(id, userId);
+  const existing = db.prepare('SELECT * FROM docs WHERE id = ?').get(id);
   if (!existing) {
     res.status(404).json({ error: '文档不存在' });
     return;
@@ -136,9 +157,8 @@ router.delete('/:id', authenticateToken, (req: AuthRequest, res: Response) => {
 
 router.get('/:id/versions', authenticateToken, (req: AuthRequest, res: Response) => {
   const { id } = req.params;
-  const userId = req.user!.id;
 
-  const doc = db.prepare('SELECT id FROM docs WHERE id = ? AND user_id = ?').get(id, userId);
+  const doc = db.prepare('SELECT id FROM docs WHERE id = ?').get(id);
   if (!doc) {
     res.status(404).json({ error: '文档不存在' });
     return;
@@ -159,9 +179,8 @@ router.get('/:id/versions', authenticateToken, (req: AuthRequest, res: Response)
 
 router.get('/:id/versions/:versionId', authenticateToken, (req: AuthRequest, res: Response) => {
   const { id, versionId } = req.params;
-  const userId = req.user!.id;
 
-  const doc = db.prepare('SELECT id FROM docs WHERE id = ? AND user_id = ?').get(id, userId);
+  const doc = db.prepare('SELECT id FROM docs WHERE id = ?').get(id);
   if (!doc) {
     res.status(404).json({ error: '文档不存在' });
     return;
@@ -184,7 +203,7 @@ router.post('/:id/rollback', authenticateToken, (req: AuthRequest, res: Response
   const { version_id } = req.body;
   const userId = req.user!.id;
 
-  const doc = db.prepare('SELECT * FROM docs WHERE id = ? AND user_id = ?').get(id, userId) as any;
+  const doc = db.prepare('SELECT * FROM docs WHERE id = ?').get(id) as any;
   if (!doc) {
     res.status(404).json({ error: '文档不存在' });
     return;
@@ -223,7 +242,15 @@ router.post('/:id/rollback', authenticateToken, (req: AuthRequest, res: Response
     'UPDATE docs SET title = ?, content = ?, yjs_state = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
   ).run(version.title, version.content, version.yjs_state, Number(id));
 
-  const updatedDoc = db.prepare('SELECT * FROM docs WHERE id = ?').get(id);
+  const updatedDoc = db
+    .prepare(
+      `SELECT d.*, MAX(v.version) as version
+       FROM docs d
+       LEFT JOIN versions v ON d.id = v.doc_id
+       WHERE d.id = ?
+       GROUP BY d.id`
+    )
+    .get(id);
   res.json({ doc: updatedDoc });
 });
 

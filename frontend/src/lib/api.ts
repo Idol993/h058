@@ -1,4 +1,5 @@
-import type { User, Doc, Folder, Comment, Version, SearchResult } from '../types'
+import type { User, Doc, Folder, Comment, Version, SearchResult, NotificationItem } from '../types'
+import { getUserColor } from './utils'
 
 const TOKEN_KEY = 'kb_token'
 const USER_KEY = 'kb_user'
@@ -191,20 +192,37 @@ function convertComment(data: any): Comment {
       position = undefined
     }
   }
+
+  const userId = converted.userId ?? data.user_id ?? 0
+  const username = data['u.username'] ?? data.username ?? converted.username
+  const displayName = data['u.display_name'] ?? data.display_name ?? converted.display_name
+  const avatar = data['u.avatar'] ?? data.avatar
+
+  const user: User | undefined = username
+    ? {
+        id: userId,
+        username,
+        display_name: displayName,
+        avatar,
+        color: getUserColor(userId),
+      }
+    : undefined
+
   return {
     ...converted,
     docId: converted.docId ?? data.doc_id ?? 0,
     doc_id: data.doc_id ?? converted.docId ?? 0,
-    userId: converted.userId ?? data.user_id ?? 0,
+    userId,
     user_id: data.user_id ?? converted.userId ?? 0,
+    user,
     position,
     resolved: converted.resolved ?? data.resolved ?? false,
     createdAt: converted.createdAt ?? data.created_at ?? '',
     created_at: data.created_at ?? converted.createdAt ?? '',
     updatedAt: converted.updatedAt ?? data.updated_at ?? '',
     updated_at: data.updated_at ?? converted.updatedAt ?? '',
-    username: converted.username ?? data.username,
-    display_name: converted.display_name ?? data.display_name,
+    username,
+    display_name: displayName,
   }
 }
 
@@ -219,6 +237,19 @@ function convertSearchResult(data: any): SearchResult {
     created_at: data.created_at ?? converted.createdAt,
     updatedAt: converted.updatedAt ?? data.updated_at ?? '',
     updated_at: data.updated_at ?? converted.updatedAt ?? '',
+  }
+}
+
+function convertNotification(data: any): NotificationItem {
+  const converted = convertKeysToCamelCase<NotificationItem>(data)
+  return {
+    ...converted,
+    relatedId: converted.relatedId ?? data.related_id ?? 0,
+    related_id: data.related_id ?? converted.relatedId ?? 0,
+    isRead: converted.isRead ?? data.is_read ?? false,
+    is_read: data.is_read ?? converted.isRead ?? false,
+    createdAt: converted.createdAt ?? data.created_at ?? '',
+    created_at: data.created_at ?? converted.createdAt ?? '',
   }
 }
 
@@ -426,4 +457,21 @@ export async function searchDocs(q: string): Promise<SearchResult[]> {
 export async function listUsers(): Promise<User[]> {
   const data = await request<{ users: any[] }>('/api/users')
   return (data.users || []).map(convertUser)
+}
+
+export async function listNotifications(): Promise<NotificationItem[]> {
+  const data = await request<{ notifications: any[] }>('/api/notifications')
+  return (data.notifications || []).map(convertNotification)
+}
+
+export async function markNotificationRead(id: string): Promise<void> {
+  await request<{ success?: boolean }>(`/api/notifications/${id}/read`, {
+    method: 'POST',
+  })
+}
+
+export async function markAllNotificationsRead(): Promise<void> {
+  await request<{ success?: boolean }>('/api/notifications/read-all', {
+    method: 'POST',
+  })
 }

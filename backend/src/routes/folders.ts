@@ -15,27 +15,24 @@ function buildTree(items: any[], parentId: number | null = null): any[] {
 }
 
 router.get('/', authenticateToken, (req: AuthRequest, res: Response) => {
-  const userId = req.user!.id;
   const folders = db
-    .prepare('SELECT * FROM folders WHERE user_id = ? ORDER BY sort_order ASC, created_at ASC')
-    .all(userId);
+    .prepare('SELECT * FROM folders ORDER BY sort_order ASC, created_at ASC')
+    .all();
   res.json({ folders });
 });
 
 router.get('/tree', authenticateToken, (req: AuthRequest, res: Response) => {
-  const userId = req.user!.id;
   const folders = db
-    .prepare('SELECT * FROM folders WHERE user_id = ? ORDER BY sort_order ASC, created_at ASC')
-    .all(userId);
+    .prepare('SELECT * FROM folders ORDER BY sort_order ASC, created_at ASC')
+    .all();
   const tree = buildTree(folders);
   res.json({ tree });
 });
 
 router.get('/:id', authenticateToken, (req: AuthRequest, res: Response) => {
   const { id } = req.params;
-  const userId = req.user!.id;
 
-  const folder = db.prepare('SELECT * FROM folders WHERE id = ? AND user_id = ?').get(id, userId);
+  const folder = db.prepare('SELECT * FROM folders WHERE id = ?').get(id);
   if (!folder) {
     res.status(404).json({ error: '文件夹不存在' });
     return;
@@ -54,7 +51,7 @@ router.post('/', authenticateToken, (req: AuthRequest, res: Response) => {
   }
 
   if (parent_id !== null) {
-    const parent = db.prepare('SELECT id FROM folders WHERE id = ? AND user_id = ?').get(parent_id, userId);
+    const parent = db.prepare('SELECT id FROM folders WHERE id = ?').get(parent_id);
     if (!parent) {
       res.status(400).json({ error: '父文件夹不存在' });
       return;
@@ -74,9 +71,8 @@ router.post('/', authenticateToken, (req: AuthRequest, res: Response) => {
 router.put('/:id', authenticateToken, (req: AuthRequest, res: Response) => {
   const { id } = req.params;
   const { name, parent_id, sort_order } = req.body;
-  const userId = req.user!.id;
 
-  const existing = db.prepare('SELECT * FROM folders WHERE id = ? AND user_id = ?').get(id, userId) as any;
+  const existing = db.prepare('SELECT * FROM folders WHERE id = ?').get(id) as any;
   if (!existing) {
     res.status(404).json({ error: '文件夹不存在' });
     return;
@@ -87,7 +83,7 @@ router.put('/:id', authenticateToken, (req: AuthRequest, res: Response) => {
       res.status(400).json({ error: '不能将文件夹设为自己的父文件夹' });
       return;
     }
-    const parent = db.prepare('SELECT id FROM folders WHERE id = ? AND user_id = ?').get(parent_id, userId);
+    const parent = db.prepare('SELECT id FROM folders WHERE id = ?').get(parent_id);
     if (!parent) {
       res.status(400).json({ error: '父文件夹不存在' });
       return;
@@ -121,15 +117,14 @@ router.put('/:id', authenticateToken, (req: AuthRequest, res: Response) => {
 
 router.delete('/:id', authenticateToken, (req: AuthRequest, res: Response) => {
   const { id } = req.params;
-  const userId = req.user!.id;
 
-  const existing = db.prepare('SELECT * FROM folders WHERE id = ? AND user_id = ?').get(id, userId);
+  const existing = db.prepare('SELECT * FROM folders WHERE id = ?').get(id);
   if (!existing) {
     res.status(404).json({ error: '文件夹不存在' });
     return;
   }
 
-  db.prepare('DELETE FROM folders WHERE id = ? AND user_id = ?').run(id, userId);
+  db.prepare('DELETE FROM folders WHERE id = ?').run(id);
   res.json({ success: true });
 });
 

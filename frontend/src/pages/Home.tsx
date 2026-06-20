@@ -4,6 +4,7 @@ import type { Doc } from '../types'
 import { useAuth } from '../context/AuthContext'
 import { listDocs, createDoc } from '../lib/api'
 import { formatDate } from '../lib/utils'
+import NotificationBell from '../components/NotificationBell'
 
 function Home() {
   const navigate = useNavigate()
@@ -101,6 +102,7 @@ function Home() {
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
               </svg>
             </Link>
+            <NotificationBell />
             <div className="flex items-center gap-2 ml-2 pl-3 border-l border-gray-200 dark:border-gray-700">
               <div
                 className="w-8 h-8 rounded-full flex items-center justify-center text-white text-sm font-semibold"
