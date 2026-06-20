@@ -2,30 +2,44 @@ import { useEffect, useRef, useState, useCallback } from 'react'
 import * as Y from 'yjs'
 import { MonacoBinding } from 'y-monaco'
 import type { editor } from 'monaco-editor'
+import type { CursorPosition } from './useSocket'
 
 interface UseCRDTOptions {
-  docId: string | undefined
+  docId: number | string | undefined
   initialContent?: string
   onContentChange?: (content: string) => void
+  collaboration?: {
+    sendYjsUpdate: (docId: number | string, update: Uint8Array) => void
+    sendCursorPosition: (docId: number | string, position: CursorPosition) => void
+    onYjsState: (callback: (state: Uint8Array) => void) => void
+    onYjsUpdate: (callback: (update: Uint8Array) => void) => void
+  }
 }
 
 interface UseCRDTResult {
   ydoc: Y.Doc | null
   ytext: Y.Text | null
-  binding: MonacoBinding | null
   bindEditor: (editorInstance: editor.IStandaloneCodeEditor) => void
   getContent: () => string
-  setContent: (content: string) => void
+  getYjsState: () => Uint8Array
   synced: boolean
 }
 
-export function useCRDT({ docId, initialContent = '', onContentChange }: UseCRDTOptions): UseCRDTResult {
+export function useCRDT({ docId, initialContent = '', onContentChange, collaboration }: UseCRDTOptions): UseCRDTResult {
   const ydocRef = useRef<Y.Doc | null>(null)
   const ytextRef = useRef<Y.Text | null>(null)
   const bindingRef = useRef<MonacoBinding | null>(null)
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null)
   const observerCallbackRef = useRef<(() => void) | null>(null)
+  const saveIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const lastStateRef = useRef<Uint8Array>(new Uint8Array())
+  const cursorListenerRef = useRef<{ dispose: () => void } | null>(null)
   const [synced, setSynced] = useState(false)
+
+  const getYjsState = useCallback((): Uint8Array => {
+    if (!ydocRef.current) return new Uint8Array()
+    return Y.encodeStateAsUpdate(ydocRef.current)
+  }, [])
 
   useEffect(() => {
     if (!docId) return
@@ -42,8 +56,6 @@ export function useCRDT({ docId, initialContent = '', onContentChange }: UseCRDT
       })
     }
 
-    setSynced(true)
-
     const observer = () => {
       if (onContentChange) {
         onContentChange(ytext.toString())
@@ -52,9 +64,62 @@ export function useCRDT({ docId, initialContent = '', onContentChange }: UseCRDT
     ytext.observe(observer)
     observerCallbackRef.current = observer
 
+    const handleUpdate = (update: Uint8Array, origin: unknown) => {
+      if (origin !== 'remote' && collaboration && docId) {
+        collaboration.sendYjsUpdate(docId, update)
+      }
+    }
+    ydoc.on('update', handleUpdate)
+
+    if (collaboration) {
+      collaboration.onYjsState((state: Uint8Array) => {
+        if (ydocRef.current) {
+          Y.applyUpdate(ydocRef.current, state, 'remote')
+          setSynced(true)
+        }
+      })
+
+      collaboration.onYjsUpdate((update: Uint8Array) => {
+        if (ydocRef.current) {
+          Y.applyUpdate(ydocRef.current, update, 'remote')
+        }
+      })
+    } else {
+      setSynced(true)
+    }
+
+    saveIntervalRef.current = setInterval(() => {
+      if (ydocRef.current) {
+        const currentState = Y.encodeStateAsUpdate(ydocRef.current)
+        if (currentState.byteLength !== lastStateRef.current.byteLength ||
+            (currentState.byteLength > 0 &&
+             currentState.some((b, i) => b !== lastStateRef.current[i]))) {
+          lastStateRef.current = currentState
+        }
+      }
+    }, 5000)
+
+    const ydocUpdateForSave = () => {
+      if (ydocRef.current) {
+        lastStateRef.current = Y.encodeStateAsUpdate(ydocRef.current)
+      }
+    }
+    ydoc.on('update', ydocUpdateForSave)
+
     return () => {
+      ydoc.off('update', handleUpdate)
+      ydoc.off('update', ydocUpdateForSave)
       ytext.unobserve(observer)
       observerCallbackRef.current = null
+
+      if (saveIntervalRef.current) {
+        clearInterval(saveIntervalRef.current)
+        saveIntervalRef.current = null
+      }
+      if (cursorListenerRef.current) {
+        cursorListenerRef.current.dispose()
+        cursorListenerRef.current = null
+      }
       if (bindingRef.current) {
         bindingRef.current.destroy()
         bindingRef.current = null
@@ -64,7 +129,7 @@ export function useCRDT({ docId, initialContent = '', onContentChange }: UseCRDT
       ytextRef.current = null
       setSynced(false)
     }
-  }, [docId])
+  }, [docId, initialContent, collaboration, onContentChange])
 
   useEffect(() => {
     if (!ydocRef.current || !ytextRef.current) return
@@ -84,6 +149,10 @@ export function useCRDT({ docId, initialContent = '', onContentChange }: UseCRDT
       bindingRef.current.destroy()
       bindingRef.current = null
     }
+    if (cursorListenerRef.current) {
+      cursorListenerRef.current.dispose()
+      cursorListenerRef.current = null
+    }
 
     editorRef.current = editorInstance
 
@@ -98,30 +167,36 @@ export function useCRDT({ docId, initialContent = '', onContentChange }: UseCRDT
         )
       }
     }
-  }, [])
+
+    if (docId && collaboration) {
+      const sendCursor = () => {
+        const position = editorInstance.getPosition()
+        if (position) {
+          collaboration.sendCursorPosition(docId, {
+            line: position.lineNumber,
+            column: position.column,
+          })
+        }
+      }
+
+      const disposable = editorInstance.onDidChangeCursorPosition(sendCursor)
+      cursorListenerRef.current = disposable
+      sendCursor()
+    }
+  }, [docId, collaboration])
 
   const getContent = useCallback((): string => {
     return ytextRef.current?.toString() ?? ''
   }, [])
 
-  const setContent = useCallback((content: string) => {
-    if (!ydocRef.current || !ytextRef.current) return
-    const ytext = ytextRef.current
-    ydocRef.current.transact(() => {
-      if (ytext.length > 0) {
-        ytext.delete(0, ytext.length)
-      }
-      ytext.insert(0, content)
-    })
-  }, [])
-
   return {
     ydoc: ydocRef.current,
     ytext: ytextRef.current,
-    binding: bindingRef.current,
     bindEditor,
     getContent,
-    setContent,
+    getYjsState,
     synced,
   }
 }
+
+export default useCRDT

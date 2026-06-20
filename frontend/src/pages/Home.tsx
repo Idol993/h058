@@ -1,112 +1,46 @@
 import { useState, useEffect } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import type { Doc, User } from '../types'
-
-const CURRENT_USER: User = {
-  id: 1,
-  username: 'user1',
-  color: '#3b82f6',
-}
-
-const MOCK_RECENT_DOCS: Doc[] = [
-  {
-    id: 1,
-    title: '项目计划文档',
-    content: '# 项目计划\n\n这是项目的整体规划...',
-    folderId: null,
-    createdBy: 1,
-    createdAt: '2024-01-15T10:30:00Z',
-    updatedAt: '2024-01-20T14:20:00Z',
-    lastEditedBy: 1,
-    version: 3,
-  },
-  {
-    id: 2,
-    title: '技术架构设计',
-    content: '# 技术架构\n\n## 概述\n\n本项目采用...',
-    folderId: 1,
-    createdBy: 1,
-    createdAt: '2024-01-10T09:00:00Z',
-    updatedAt: '2024-01-19T16:45:00Z',
-    lastEditedBy: 2,
-    version: 5,
-  },
-  {
-    id: 3,
-    title: '会议纪要 - 第一周',
-    content: '# 会议纪要\n\n日期：2024年1月15日...',
-    folderId: null,
-    createdBy: 2,
-    createdAt: '2024-01-15T11:00:00Z',
-    updatedAt: '2024-01-15T12:30:00Z',
-    lastEditedBy: 1,
-    version: 1,
-  },
-  {
-    id: 4,
-    title: 'API 接口文档',
-    content: '# API 文档\n\n## 用户接口\n\n### GET /api/users...',
-    folderId: 2,
-    createdBy: 1,
-    createdAt: '2024-01-08T14:00:00Z',
-    updatedAt: '2024-01-18T10:15:00Z',
-    lastEditedBy: 1,
-    version: 7,
-  },
-  {
-    id: 5,
-    title: '需求规格说明书',
-    content: '# 需求规格\n\n## 功能需求\n\n1. 用户登录...',
-    folderId: 1,
-    createdBy: 1,
-    createdAt: '2024-01-05T08:30:00Z',
-    updatedAt: '2024-01-17T15:30:00Z',
-    lastEditedBy: 3,
-    version: 4,
-  },
-]
-
-function formatDate(dateStr: string): string {
-  const date = new Date(dateStr)
-  const now = new Date()
-  const diffTime = now.getTime() - date.getTime()
-  const diffDays = Math.floor(diffTime / (1000 * 60 * 60 * 24))
-
-  if (diffDays === 0) {
-    const diffHours = Math.floor(diffTime / (1000 * 60 * 60))
-    if (diffHours === 0) {
-      const diffMins = Math.floor(diffTime / (1000 * 60))
-      return diffMins <= 1 ? '刚刚' : `${diffMins} 分钟前`
-    }
-    return `${diffHours} 小时前`
-  } else if (diffDays === 1) {
-    return '昨天'
-  } else if (diffDays < 7) {
-    return `${diffDays} 天前`
-  }
-  return date.toLocaleDateString('zh-CN')
-}
+import type { Doc } from '../types'
+import { useAuth } from '../context/AuthContext'
+import { listDocs, createDoc } from '../lib/api'
+import { formatDate } from '../lib/utils'
 
 function Home() {
   const navigate = useNavigate()
+  const { user, loading: authLoading } = useAuth()
   const [recentDocs, setRecentDocs] = useState<Doc[]>([])
+  const [isLoading, setIsLoading] = useState(true)
   const [isDark, setIsDark] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    const saved = localStorage.getItem('recentDocs')
-    if (saved) {
-      try {
-        setRecentDocs(JSON.parse(saved))
-      } catch {
-        setRecentDocs(MOCK_RECENT_DOCS)
-      }
-    } else {
-      setRecentDocs(MOCK_RECENT_DOCS)
-    }
-
     const isDarkMode = document.documentElement.classList.contains('dark')
     setIsDark(isDarkMode)
   }, [])
+
+  useEffect(() => {
+    if (authLoading) return
+
+    const fetchDocs = async () => {
+      setIsLoading(true)
+      setError(null)
+      try {
+        const docs = await listDocs()
+        const sorted = docs.sort((a, b) => {
+          const dateA = new Date(a.updatedAt || a.updated_at || 0).getTime()
+          const dateB = new Date(b.updatedAt || b.updated_at || 0).getTime()
+          return dateB - dateA
+        })
+        setRecentDocs(sorted)
+      } catch (err) {
+        setError(err instanceof Error ? err.message : '加载文档失败')
+      } finally {
+        setIsLoading(false)
+      }
+    }
+
+    void fetchDocs()
+  }, [authLoading])
 
   const toggleDarkMode = () => {
     const root = document.documentElement
@@ -119,22 +53,18 @@ function Home() {
     }
   }
 
-  const handleCreateNewDoc = () => {
-    const newDoc: Doc = {
-      id: Date.now(),
-      title: '未命名文档',
-      content: '',
-      folderId: null,
-      createdBy: CURRENT_USER.id,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      version: 1,
+  const handleCreateNewDoc = async () => {
+    try {
+      const newDoc = await createDoc({ title: '未命名文档', content: '' })
+      navigate(`/doc/${newDoc.id}`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '创建文档失败')
     }
-    const updated = [newDoc, ...recentDocs]
-    setRecentDocs(updated)
-    localStorage.setItem('recentDocs', JSON.stringify(updated))
-    navigate(`/doc/${newDoc.id}`)
   }
+
+  const displayName = user?.username || '用户'
+  const displayAvatar = user?.username?.[0]?.toUpperCase() || 'U'
+  const displayColor = user?.color || '#3b82f6'
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
@@ -174,11 +104,11 @@ function Home() {
             <div className="flex items-center gap-2 ml-2 pl-3 border-l border-gray-200 dark:border-gray-700">
               <div
                 className="w-8 h-8 rounded-full flex items-center justify-center text-white text-sm font-semibold"
-                style={{ backgroundColor: CURRENT_USER.color }}
+                style={{ backgroundColor: displayColor }}
               >
-                {CURRENT_USER.username[0]?.toUpperCase()}
+                {displayAvatar}
               </div>
-              <span className="text-sm font-medium text-gray-700 dark:text-gray-300">{CURRENT_USER.username}</span>
+              <span className="text-sm font-medium text-gray-700 dark:text-gray-300">{displayName}</span>
             </div>
           </div>
         </div>
@@ -186,9 +116,15 @@ function Home() {
 
       <main className="max-w-5xl mx-auto px-6 py-8">
         <div className="mb-8">
-          <h2 className="text-2xl font-bold text-gray-900 dark:text-white mb-2">欢迎回来，{CURRENT_USER.username}</h2>
+          <h2 className="text-2xl font-bold text-gray-900 dark:text-white mb-2">欢迎回来，{displayName}</h2>
           <p className="text-gray-500 dark:text-gray-400">继续编辑您的文档，或者创建一个新文档</p>
         </div>
+
+        {error && (
+          <div className="mb-6 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg text-red-600 dark:text-red-400 text-sm">
+            {error}
+          </div>
+        )}
 
         <div className="flex flex-wrap gap-3 mb-8">
           <button
@@ -217,7 +153,15 @@ function Home() {
             <span className="text-sm text-gray-500 dark:text-gray-400">{recentDocs.length} 个文档</span>
           </div>
 
-          {recentDocs.length === 0 ? (
+          {isLoading ? (
+            <div className="text-center py-16 bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700">
+              <svg className="w-10 h-10 mx-auto text-blue-500 animate-spin mb-4" fill="none" viewBox="0 0 24 24">
+                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+              </svg>
+              <p className="text-gray-500 dark:text-gray-400">加载中...</p>
+            </div>
+          ) : recentDocs.length === 0 ? (
             <div className="text-center py-16 bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700">
               <svg className="w-16 h-16 mx-auto text-gray-300 dark:text-gray-600 mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
@@ -251,12 +195,14 @@ function Home() {
                       {doc.title}
                     </h4>
                     <p className="text-sm text-gray-500 dark:text-gray-400 truncate mt-0.5">
-                      {doc.content.replace(/[#*`>\-\[\]\n]/g, ' ').trim().slice(0, 80) || '暂无内容'}
+                      {(doc.content || '').replace(/[#*`>\-\[\]\n]/g, ' ').trim().slice(0, 80) || '暂无内容'}
                     </p>
                   </div>
                   <div className="text-right flex-shrink-0">
-                    <p className="text-sm text-gray-400 dark:text-gray-500">{formatDate(doc.updatedAt)}</p>
-                    <p className="text-xs text-gray-400 dark:text-gray-500 mt-0.5">v{doc.version}</p>
+                    <p className="text-sm text-gray-400 dark:text-gray-500">
+                      {formatDate(doc.updatedAt || doc.updated_at || '')}
+                    </p>
+                    <p className="text-xs text-gray-400 dark:text-gray-500 mt-0.5">v{doc.version || 1}</p>
                   </div>
                 </Link>
               ))}

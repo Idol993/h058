@@ -1,82 +1,211 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { io, Socket } from 'socket.io-client'
+import { useAuth } from '../context/AuthContext'
+import { getUserColor } from '../lib/utils'
 import type { PresenceUser } from '../types'
 
-export function useSocket(docId: string | undefined, userId: number, username: string) {
+export interface CursorPosition {
+  line: number
+  column: number
+}
+
+export interface RemoteCursor {
+  userId: number
+  socketId: string
+  username: string
+  color: string
+  position: CursorPosition
+}
+
+export interface Notification {
+  id: string
+  type: 'info' | 'success' | 'warning' | 'error'
+  message: string
+  timestamp: string
+}
+
+interface OnlineUserRaw {
+  id: number
+  username: string
+  socketId: string
+  email?: string
+  avatar?: string
+  lastActive: string
+}
+
+function toPresenceUsers(users: OnlineUserRaw[]): PresenceUser[] {
+  return users.map((u) => ({
+    ...u,
+    color: getUserColor(u.id),
+  }))
+}
+
+export function useCollaboration(docId: number | string | undefined) {
   const socketRef = useRef<Socket | null>(null)
+  const yjsStateHandlerRef = useRef<((state: Uint8Array) => void) | null>(null)
+  const yjsUpdateHandlerRef = useRef<((update: Uint8Array) => void) | null>(null)
+  const docSavedHandlerRef = useRef<(() => void) | null>(null)
+  const { user, token } = useAuth()
+
   const [connected, setConnected] = useState(false)
   const [onlineUsers, setOnlineUsers] = useState<PresenceUser[]>([])
+  const [remoteCursors, setRemoteCursors] = useState<RemoteCursor[]>([])
+  const [notifications, setNotifications] = useState<Notification[]>([])
 
   useEffect(() => {
-    if (!docId) return
+    if (!docId || !user || !token) return
 
     const socket = io({
       path: '/socket.io',
       transports: ['websocket', 'polling'],
-      query: {
-        docId,
-        userId,
-        username,
-      },
+      auth: { token },
     })
 
     socketRef.current = socket
 
     socket.on('connect', () => {
       setConnected(true)
+      socket.emit('doc:join', { docId: Number(docId) })
     })
 
     socket.on('disconnect', () => {
       setConnected(false)
     })
 
-    socket.on('presence:update', (users: PresenceUser[]) => {
-      setOnlineUsers(users)
+    socket.on('yjs:state', (state: Uint8Array | number[]) => {
+      const arr = state instanceof Uint8Array ? state : new Uint8Array(state)
+      yjsStateHandlerRef.current?.(arr)
     })
 
-    socket.on('presence:join', (user: PresenceUser) => {
-      setOnlineUsers((prev) => {
-        if (prev.find((u) => u.socketId === user.socketId)) return prev
-        return [...prev, user]
+    socket.on('yjs:update', (data: { update: Uint8Array | number[]; from: string }) => {
+      const updateArr = data.update instanceof Uint8Array ? data.update : new Uint8Array(data.update)
+      yjsUpdateHandlerRef.current?.(updateArr)
+    })
+
+    socket.on('online:users', (users: OnlineUserRaw[]) => {
+      const presenceUsers = toPresenceUsers(users)
+      if (user) {
+        const filtered = presenceUsers.filter((u) => u.id !== user.id)
+        setOnlineUsers(filtered)
+      } else {
+        setOnlineUsers(presenceUsers)
+      }
+    })
+
+    socket.on('cursor:position', (data: { userId: number; socketId: string; username: string; position: CursorPosition }) => {
+      const color = getUserColor(data.userId)
+      setRemoteCursors((prev) => {
+        const existing = prev.findIndex((c) => c.socketId === data.socketId)
+        if (existing >= 0) {
+          const next = [...prev]
+          next[existing] = { ...data, color }
+          return next
+        }
+        return [...prev, { ...data, color }]
       })
     })
 
-    socket.on('presence:leave', (socketId: string) => {
-      setOnlineUsers((prev) => prev.filter((u) => u.socketId !== socketId))
+    socket.on('doc:saved', () => {
+      docSavedHandlerRef.current?.()
     })
 
+    socket.on('notification', (data: { type?: 'info' | 'success' | 'warning' | 'error'; message: string }) => {
+      const notification: Notification = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+        type: data.type || 'info',
+        message: data.message,
+        timestamp: new Date().toISOString(),
+      }
+      setNotifications((prev) => [...prev, notification])
+    })
+
+    const handleBeforeUnload = () => {
+      if (socket.connected) {
+        socket.emit('doc:leave', { docId: Number(docId) })
+      }
+    }
+
+    window.addEventListener('beforeunload', handleBeforeUnload)
+
     return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload)
+      if (socket.connected) {
+        socket.emit('doc:leave', { docId: Number(docId) })
+      }
       socket.disconnect()
       socketRef.current = null
       setConnected(false)
       setOnlineUsers([])
+      setRemoteCursors([])
     }
-  }, [docId, userId, username])
+  }, [docId, user, token])
 
-  const emit = useCallback((event: string, data?: unknown) => {
-    if (socketRef.current && socketRef.current.connected) {
-      socketRef.current.emit(event, data)
-    }
-  }, [])
+  const sendYjsUpdate = useCallback(
+    (targetDocId: number | string, update: Uint8Array) => {
+      if (socketRef.current && socketRef.current.connected) {
+        socketRef.current.emit('yjs:update', { docId: Number(targetDocId), update })
+      }
+    },
+    []
+  )
 
-  const on = useCallback((event: string, callback: (...args: unknown[]) => void) => {
-    if (socketRef.current) {
-      socketRef.current.on(event, callback)
-    }
-  }, [])
+  const sendCursorPosition = useCallback(
+    (targetDocId: number | string, position: CursorPosition) => {
+      if (socketRef.current && socketRef.current.connected) {
+        socketRef.current.emit('cursor:position', { docId: Number(targetDocId), position })
+      }
+    },
+    []
+  )
 
-  const off = useCallback((event: string, callback?: (...args: unknown[]) => void) => {
-    if (socketRef.current) {
-      socketRef.current.off(event, callback)
-    }
+  const saveDoc = useCallback(
+    (targetDocId: number | string) => {
+      if (socketRef.current && socketRef.current.connected) {
+        socketRef.current.emit('doc:save', { docId: Number(targetDocId) })
+      }
+    },
+    []
+  )
+
+  const onYjsState = useCallback(
+    (callback: (state: Uint8Array) => void) => {
+      yjsStateHandlerRef.current = callback
+    },
+    []
+  )
+
+  const onYjsUpdate = useCallback(
+    (callback: (update: Uint8Array) => void) => {
+      yjsUpdateHandlerRef.current = callback
+    },
+    []
+  )
+
+  const onDocSaved = useCallback(
+    (callback: () => void) => {
+      docSavedHandlerRef.current = callback
+    },
+    []
+  )
+
+  const removeNotification = useCallback((id: string) => {
+    setNotifications((prev) => prev.filter((n) => n.id !== id))
   }, [])
 
   return {
-    socket: socketRef.current,
     connected,
     onlineUsers,
-    emit,
-    on,
-    off,
+    remoteCursors,
+    notifications,
+    sendYjsUpdate,
+    sendCursorPosition,
+    saveDoc,
+    onYjsState,
+    onYjsUpdate,
+    onDocSaved,
+    removeNotification,
+    socket: socketRef.current,
   }
 }
+
+export { useCollaboration as default }

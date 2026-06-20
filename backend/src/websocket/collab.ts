@@ -1,8 +1,10 @@
 import { Server as SocketIOServer, Socket } from 'socket.io';
 import { Server as HTTPServer } from 'http';
+import { Router, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import * as Y from 'yjs';
 import db from '../db/sqlite';
+import { authenticateToken, AuthRequest } from '../middleware/auth';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'your-secret-key-change-in-production';
 
@@ -21,6 +23,8 @@ interface DocRoom {
 
 const docRooms = new Map<number, DocRoom>();
 const socketToDoc = new Map<string, number>();
+const userIdToSockets = new Map<number, Set<string>>();
+let ioInstance: SocketIOServer | null = null;
 
 function getDocRoom(docId: number): DocRoom {
   let room = docRooms.get(docId);
@@ -62,6 +66,81 @@ function broadcastOnlineUsers(io: SocketIOServer, docId: number) {
   io.to(`doc:${docId}`).emit('online:users', users);
 }
 
+function addUserSocketMapping(userId: number, socketId: string) {
+  let sockets = userIdToSockets.get(userId);
+  if (!sockets) {
+    sockets = new Set();
+    userIdToSockets.set(userId, sockets);
+  }
+  sockets.add(socketId);
+}
+
+function removeUserSocketMapping(userId: number, socketId: string) {
+  const sockets = userIdToSockets.get(userId);
+  if (sockets) {
+    sockets.delete(socketId);
+    if (sockets.size === 0) {
+      userIdToSockets.delete(userId);
+    }
+  }
+}
+
+export function sendNotification(userId: number, notification: {
+  type: string;
+  title: string;
+  content?: string;
+  related_id?: number;
+}) {
+  const result = db
+    .prepare(
+      'INSERT INTO notifications (user_id, type, title, content, related_id, is_read) VALUES (?, ?, ?, ?, ?, 0)'
+    )
+    .run(
+      userId,
+      notification.type,
+      notification.title,
+      notification.content || null,
+      notification.related_id || null
+    );
+
+  const notificationRecord = db.prepare('SELECT * FROM notifications WHERE id = ?').get(result.lastInsertRowid);
+
+  if (ioInstance) {
+    const sockets = userIdToSockets.get(userId);
+    if (sockets) {
+      sockets.forEach((socketId) => {
+        ioInstance!.to(socketId).emit('notification', notificationRecord);
+      });
+    }
+  }
+
+  return notificationRecord;
+}
+
+function handleCommentMention(data: {
+  mentioned_user_ids: number[];
+  doc_id: number;
+  comment_content: string;
+  from_user: { id: number; username: string; display_name?: string };
+}) {
+  const { mentioned_user_ids, doc_id, comment_content, from_user } = data;
+
+  const doc = db.prepare('SELECT title FROM docs WHERE id = ?').get(doc_id) as any;
+  const docTitle = doc?.title || '未命名文档';
+  const fromName = from_user.display_name || from_user.username;
+
+  for (const mentionedUserId of mentioned_user_ids) {
+    if (mentionedUserId === from_user.id) continue;
+
+    sendNotification(mentionedUserId, {
+      type: 'mention',
+      title: `${fromName} 在「${docTitle}」中提及了你`,
+      content: comment_content,
+      related_id: doc_id,
+    });
+  }
+}
+
 export function initCollaboration(httpServer: HTTPServer) {
   const io = new SocketIOServer(httpServer, {
     cors: {
@@ -69,6 +148,8 @@ export function initCollaboration(httpServer: HTTPServer) {
       methods: ['GET', 'POST'],
     },
   });
+
+  ioInstance = io;
 
   io.use((socket: Socket, next) => {
     try {
@@ -92,6 +173,8 @@ export function initCollaboration(httpServer: HTTPServer) {
   io.on('connection', (socket: Socket) => {
     const user = (socket as any).user;
     console.log(`用户连接: ${user.username} (${socket.id})`);
+
+    addUserSocketMapping(user.id, socket.id);
 
     socket.on('doc:join', ({ docId }: { docId: number }) => {
       const existingDoc = db.prepare('SELECT id FROM docs WHERE id = ? AND user_id = ?').get(docId, user.id);
@@ -157,6 +240,15 @@ export function initCollaboration(httpServer: HTTPServer) {
       });
     });
 
+    socket.on('comment:mention', (data: {
+      mentioned_user_ids: number[];
+      doc_id: number;
+      comment_content: string;
+      from_user: { id: number; username: string; display_name?: string };
+    }) => {
+      handleCommentMention(data);
+    });
+
     socket.on('doc:leave', () => {
       const docId = socketToDoc.get(socket.id);
       if (docId !== undefined) {
@@ -173,6 +265,7 @@ export function initCollaboration(httpServer: HTTPServer) {
     });
 
     socket.on('disconnect', () => {
+      removeUserSocketMapping(user.id, socket.id);
       const docId = socketToDoc.get(socket.id);
       if (docId !== undefined) {
         const room = docRooms.get(docId);
@@ -197,3 +290,46 @@ export function initCollaboration(httpServer: HTTPServer) {
 
   return io;
 }
+
+const notificationsRouter = Router();
+
+notificationsRouter.get('/', authenticateToken, (req: AuthRequest, res: Response) => {
+  const userId = req.user!.id;
+
+  const notifications = db
+    .prepare(
+      `SELECT * FROM notifications
+       WHERE user_id = ?
+       ORDER BY is_read ASC, created_at DESC
+       LIMIT 100`
+    )
+    .all(userId);
+
+  res.json({ notifications });
+});
+
+notificationsRouter.post('/:id/read', authenticateToken, (req: AuthRequest, res: Response) => {
+  const { id } = req.params;
+  const userId = req.user!.id;
+
+  const existing = db.prepare('SELECT * FROM notifications WHERE id = ? AND user_id = ?').get(id, userId);
+  if (!existing) {
+    res.status(404).json({ error: '通知不存在' });
+    return;
+  }
+
+  db.prepare('UPDATE notifications SET is_read = 1 WHERE id = ?').run(id);
+
+  const notification = db.prepare('SELECT * FROM notifications WHERE id = ?').get(id);
+  res.json({ notification });
+});
+
+notificationsRouter.post('/read-all', authenticateToken, (req: AuthRequest, res: Response) => {
+  const userId = req.user!.id;
+
+  db.prepare('UPDATE notifications SET is_read = 1 WHERE user_id = ? AND is_read = 0').run(userId);
+
+  res.json({ success: true });
+});
+
+export { notificationsRouter };

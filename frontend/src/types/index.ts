@@ -4,16 +4,21 @@ export interface User {
   email?: string
   avatar?: string
   color?: string
+  display_name?: string
 }
 
 export interface Folder {
   id: number
   name: string
   parentId: number | null
+  parent_id?: number | null
   children?: Folder[]
   docs?: Doc[]
   createdAt: string
+  created_at?: string
   updatedAt: string
+  updated_at?: string
+  sort_order?: number
 }
 
 export interface Doc {
@@ -21,17 +26,24 @@ export interface Doc {
   title: string
   content: string
   folderId: number | null
+  folder_id?: number | null
   createdBy: number
+  user_id?: number
   createdAt: string
+  created_at?: string
   updatedAt: string
+  updated_at?: string
   lastEditedBy?: number
+  last_edited_by?: number
   version: number
 }
 
 export interface Comment {
   id: number
   docId: number
+  doc_id?: number
   userId: number
+  user_id?: number
   user?: User
   content: string
   position?: {
@@ -40,17 +52,29 @@ export interface Comment {
   }
   resolved: boolean
   createdAt: string
+  created_at?: string
   updatedAt: string
+  updated_at?: string
+  username?: string
+  display_name?: string
 }
 
 export interface Version {
   id: number
   docId: number
+  doc_id?: number
   content: string
   createdBy: number
+  user_id?: number
   user?: User
   message?: string
   createdAt: string
+  created_at?: string
+  version?: number
+  title?: string
+  description?: string
+  username?: string
+  display_name?: string
 }
 
 export interface PresenceUser extends User {
@@ -68,4 +92,9 @@ export interface SearchResult {
   title: string
   matches?: string[]
   updatedAt: string
+  folder_id?: number | null
+  snippet?: string
+  createdAt?: string
+  created_at?: string
+  updated_at?: string
 }

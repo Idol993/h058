@@ -108,6 +108,14 @@ router.put('/:id', authenticateToken, (req: AuthRequest, res: Response) => {
     '自动保存版本'
   );
 
+  const MAX_VERSIONS = 50;
+  if (nextVersion > MAX_VERSIONS) {
+    const minVersionToKeep = nextVersion - MAX_VERSIONS;
+    db.prepare(
+      'DELETE FROM versions WHERE doc_id = ? AND version < ?'
+    ).run(Number(id), minVersionToKeep);
+  }
+
   const doc = db.prepare('SELECT * FROM docs WHERE id = ?').get(id);
   res.json({ doc });
 });
@@ -202,6 +210,14 @@ router.post('/:id/rollback', authenticateToken, (req: AuthRequest, res: Response
     nextVersion,
     '回滚前自动保存'
   );
+
+  const MAX_VERSIONS = 50;
+  if (nextVersion > MAX_VERSIONS) {
+    const minVersionToKeep = nextVersion - MAX_VERSIONS;
+    db.prepare(
+      'DELETE FROM versions WHERE doc_id = ? AND version < ?'
+    ).run(Number(id), minVersionToKeep);
+  }
 
   db.prepare(
     'UPDATE docs SET title = ?, content = ?, yjs_state = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?'

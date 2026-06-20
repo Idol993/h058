@@ -1,23 +1,51 @@
 import { useState, useMemo, useRef, useEffect } from 'react'
 import Fuse from 'fuse.js'
+import { Socket } from 'socket.io-client'
+import { useAuth } from '../context/AuthContext'
+import { listComments, createComment, deleteComment, listUsers } from '../lib/api'
 import type { Comment, User } from '../types'
 
 interface CommentPanelProps {
   docId: number
-  comments: Comment[]
-  currentUser: User
-  users: User[]
-  onAddComment: (content: string, mentions?: number[]) => void
-  onResolveComment?: (commentId: number) => void
-  onDeleteComment?: (commentId: number) => void
+  position?: {
+    line: number
+    column: number
+  }
+  socket?: Socket | null
 }
 
-function CommentPanel({ docId: _docId, comments, currentUser, users, onAddComment, onResolveComment, onDeleteComment }: CommentPanelProps) {
+function CommentPanel({ docId, position, socket }: CommentPanelProps) {
+  const { user: currentUser } = useAuth()
+  const [comments, setComments] = useState<Comment[]>([])
+  const [users, setUsers] = useState<User[]>([])
+  const [loading, setLoading] = useState(false)
   const [newComment, setNewComment] = useState('')
   const [showMentionList, setShowMentionList] = useState(false)
   const [mentionQuery, setMentionQuery] = useState('')
   const [mentionStartIndex, setMentionStartIndex] = useState(-1)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+  useEffect(() => {
+    if (!docId) return
+
+    const loadData = async () => {
+      setLoading(true)
+      try {
+        const [commentList, userList] = await Promise.all([
+          listComments(docId),
+          listUsers(),
+        ])
+        setComments(commentList)
+        setUsers(userList)
+      } catch (error) {
+        console.error('加载评论或用户列表失败:', error)
+      } finally {
+        setLoading(false)
+      }
+    }
+
+    void loadData()
+  }, [docId])
 
   const fuse = useMemo(() => {
     return new Fuse(users, {
@@ -69,22 +97,53 @@ function CommentPanel({ docId: _docId, comments, currentUser, users, onAddCommen
     }, 0)
   }
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!newComment.trim()) return
+    if (!newComment.trim() || !docId || !currentUser) return
 
     const mentionRegex = /@(\w+)/g
-    const mentions: number[] = []
+    const mentionedUserIds: number[] = []
     let match
     while ((match = mentionRegex.exec(newComment)) !== null) {
       const username = match[1]
       const user = users.find((u) => u.username === username)
-      if (user) mentions.push(user.id)
+      if (user) mentionedUserIds.push(user.id)
     }
 
-    onAddComment(newComment.trim(), mentions)
-    setNewComment('')
-    setShowMentionList(false)
+    try {
+      const created = await createComment({
+        doc_id: docId,
+        content: newComment.trim(),
+        position,
+      })
+      setComments((prev) => [...prev, created])
+
+      if (socket && socket.connected && mentionedUserIds.length > 0) {
+        mentionedUserIds.forEach((userId) => {
+          socket.emit('comment:mention', {
+            doc_id: docId,
+            comment_id: created.id,
+            from_user_id: currentUser.id,
+            to_user_id: userId,
+            content: newComment.trim(),
+          })
+        })
+      }
+
+      setNewComment('')
+      setShowMentionList(false)
+    } catch (error) {
+      console.error('发送评论失败:', error)
+    }
+  }
+
+  const handleDeleteComment = async (commentId: number) => {
+    try {
+      await deleteComment(commentId)
+      setComments((prev) => prev.filter((c) => c.id !== commentId))
+    } catch (error) {
+      console.error('删除评论失败:', error)
+    }
   }
 
   useEffect(() => {
@@ -97,20 +156,26 @@ function CommentPanel({ docId: _docId, comments, currentUser, users, onAddCommen
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [])
 
-  const sortedComments = [...comments].sort((a, b) => 
+  const sortedComments = [...comments].sort((a, b) =>
     new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
   )
+
+  const unresolvedCount = comments.filter((c) => !c.resolved).length
 
   return (
     <div className="w-80 h-full flex flex-col bg-white dark:bg-gray-850 border-l border-gray-200 dark:border-gray-700">
       <div className="p-4 border-b border-gray-200 dark:border-gray-700">
         <h3 className="font-semibold text-gray-800 dark:text-gray-200">
-          评论 ({comments.filter((c) => !c.resolved).length})
+          评论 ({unresolvedCount})
         </h3>
       </div>
 
       <div className="flex-1 overflow-y-auto scrollbar-thin p-4 space-y-4">
-        {sortedComments.length === 0 ? (
+        {loading ? (
+          <div className="text-center py-8 text-sm text-gray-400 dark:text-gray-500">
+            加载中...
+          </div>
+        ) : sortedComments.length === 0 ? (
           <div className="text-center py-8 text-sm text-gray-400 dark:text-gray-500">
             暂无评论，添加第一条评论吧
           </div>
@@ -142,20 +207,14 @@ function CommentPanel({ docId: _docId, comments, currentUser, users, onAddCommen
                   </div>
                 </div>
                 <div className="flex items-center gap-1">
-                  {onResolveComment && !comment.resolved && (
-                    <button
-                      onClick={() => onResolveComment(comment.id)}
-                      className="p-1 text-xs text-green-600 dark:text-green-400 hover:bg-green-50 dark:hover:bg-green-900/30 rounded"
-                      title="标记已解决"
-                    >
-                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                      </svg>
-                    </button>
+                  {comment.resolved && (
+                    <span className="inline-block px-2 py-0.5 text-xs bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400 rounded">
+                      已解决
+                    </span>
                   )}
-                  {onDeleteComment && comment.userId === currentUser.id && (
+                  {currentUser && comment.userId === currentUser.id && (
                     <button
-                      onClick={() => onDeleteComment(comment.id)}
+                      onClick={() => handleDeleteComment(comment.id)}
                       className="p-1 text-xs text-red-500 hover:bg-red-50 dark:hover:bg-red-900/30 rounded"
                       title="删除评论"
                     >
@@ -178,11 +237,6 @@ function CommentPanel({ docId: _docId, comments, currentUser, users, onAddCommen
                   return <span key={i}>{part}</span>
                 })}
               </p>
-              {comment.resolved && (
-                <span className="inline-block mt-2 px-2 py-0.5 text-xs bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400 rounded">
-                  已解决
-                </span>
-              )}
             </div>
           ))
         )}

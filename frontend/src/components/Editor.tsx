@@ -4,6 +4,7 @@ import { marked } from 'marked'
 import debounce from 'lodash.debounce'
 import type { editor } from 'monaco-editor'
 import { useCRDT } from '../hooks/useCRDT'
+import type { CursorPosition } from '../hooks/useSocket'
 
 interface EditorProps {
   docId: string
@@ -11,9 +12,15 @@ interface EditorProps {
   initialTitle?: string
   onSave?: (content: string, title: string) => void
   onContentChange?: (content: string) => void
+  collaboration?: {
+    sendYjsUpdate: (docId: number | string, update: Uint8Array) => void
+    sendCursorPosition: (docId: number | string, position: CursorPosition) => void
+    onYjsState: (callback: (state: Uint8Array) => void) => void
+    onYjsUpdate: (callback: (update: Uint8Array) => void) => void
+  }
 }
 
-function EditorComponent({ docId, initialContent = '', initialTitle = '未命名文档', onSave, onContentChange }: EditorProps) {
+function EditorComponent({ docId, initialContent = '', initialTitle = '未命名文档', onSave, onContentChange, collaboration }: EditorProps) {
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null)
   const [title, setTitle] = useState(initialTitle)
   const [content, setContent] = useState(initialContent)
@@ -23,6 +30,7 @@ function EditorComponent({ docId, initialContent = '', initialTitle = '未命名
   const { bindEditor, getContent, synced } = useCRDT({
     docId,
     initialContent,
+    collaboration,
     onContentChange: (newContent) => {
       setContent(newContent)
       setSaved(false)

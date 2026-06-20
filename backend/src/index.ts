@@ -7,7 +7,8 @@ import docsRouter from './routes/docs';
 import foldersRouter from './routes/folders';
 import commentsRouter from './routes/comments';
 import searchRouter from './routes/search';
-import { initCollaboration } from './websocket/collab';
+import usersRouter from './routes/users';
+import { initCollaboration, notificationsRouter } from './websocket/collab';
 import { initDb } from './db/sqlite';
 
 async function start() {
@@ -30,6 +31,8 @@ async function start() {
   app.use('/api/folders', foldersRouter);
   app.use('/api/comments', commentsRouter);
   app.use('/api/search', searchRouter);
+  app.use('/api/users', usersRouter);
+  app.use('/api/notifications', notificationsRouter);
 
   app.use((req, res) => {
     res.status(404).json({ error: '接口不存在' });

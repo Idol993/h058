@@ -1,130 +1,104 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import Editor from '../components/Editor'
 import Sidebar from '../components/Sidebar'
 import CommentPanel from '../components/CommentPanel'
 import PresenceAvatars from '../components/PresenceAvatars'
-import { useSocket } from '../hooks/useSocket'
-import type { Folder, Doc, Comment, User, PresenceUser } from '../types'
-
-const CURRENT_USER: User = {
-  id: 1,
-  username: 'user1',
-  color: '#3b82f6',
-}
-
-const MOCK_USERS: User[] = [
-  CURRENT_USER,
-  { id: 2, username: 'user2', color: '#ef4444' },
-  { id: 3, username: 'user3', color: '#22c55e' },
-  { id: 4, username: 'alice', color: '#a855f7' },
-  { id: 5, username: 'bob', color: '#f59e0b' },
-]
-
-const MOCK_FOLDERS: Folder[] = [
-  {
-    id: 1,
-    name: '项目文档',
-    parentId: null,
-    createdAt: '2024-01-01T00:00:00Z',
-    updatedAt: '2024-01-20T00:00:00Z',
-    children: [
-      {
-        id: 3,
-        name: '设计文档',
-        parentId: 1,
-        createdAt: '2024-01-02T00:00:00Z',
-        updatedAt: '2024-01-15T00:00:00Z',
-      },
-    ],
-  },
-  {
-    id: 2,
-    name: '技术文档',
-    parentId: null,
-    createdAt: '2024-01-01T00:00:00Z',
-    updatedAt: '2024-01-18T00:00:00Z',
-  },
-]
-
-const MOCK_DOCS: Doc[] = [
-  {
-    id: 1,
-    title: '项目计划文档',
-    content: '# 项目计划\n\n这是项目的整体规划...',
-    folderId: null,
-    createdBy: 1,
-    createdAt: '2024-01-15T10:30:00Z',
-    updatedAt: '2024-01-20T14:20:00Z',
-    lastEditedBy: 1,
-    version: 3,
-  },
-  {
-    id: 2,
-    title: '技术架构设计',
-    content: '# 技术架构\n\n## 概述\n\n本项目采用前后端分离架构，前端使用 React，后端使用 Node.js。\n\n## 技术栈\n\n- 前端：React 18 + TypeScript + Vite\n- 后端：Node.js + Express\n- 数据库：PostgreSQL\n- 实时协作：Yjs + Socket.io',
-    folderId: 1,
-    createdBy: 1,
-    createdAt: '2024-01-10T09:00:00Z',
-    updatedAt: '2024-01-19T16:45:00Z',
-    lastEditedBy: 2,
-    version: 5,
-  },
-  {
-    id: 3,
-    title: '会议纪要 - 第一周',
-    content: '# 会议纪要\n\n日期：2024年1月15日\n\n## 议题\n\n1. 项目进度汇报\n2. 下周计划安排',
-    folderId: null,
-    createdBy: 2,
-    createdAt: '2024-01-15T11:00:00Z',
-    updatedAt: '2024-01-15T12:30:00Z',
-    lastEditedBy: 1,
-    version: 1,
-  },
-  {
-    id: 4,
-    title: 'API 接口文档',
-    content: '# API 文档\n\n## 用户接口\n\n### GET /api/users\n\n获取用户列表。',
-    folderId: 2,
-    createdBy: 1,
-    createdAt: '2024-01-08T14:00:00Z',
-    updatedAt: '2024-01-18T10:15:00Z',
-    lastEditedBy: 1,
-    version: 7,
-  },
-]
+import VersionHistory from '../components/VersionHistory'
+import { useCollaboration } from '../hooks/useSocket'
+import { useAuth } from '../context/AuthContext'
+import {
+  listDocs,
+  getDoc,
+  createDoc,
+  updateDoc,
+  getFoldersTree,
+  createFolder,
+} from '../lib/api'
+import type { Folder, Doc, PresenceUser } from '../types'
 
 function EditorPage() {
   const { id } = useParams<{ id: string }>()
   const navigate = useNavigate()
-  const [folders, setFolders] = useState<Folder[]>(MOCK_FOLDERS)
-  const [docs, setDocs] = useState<Doc[]>(MOCK_DOCS)
-  const [comments, setComments] = useState<Comment[]>([])
+  const { user: currentUser, loading: authLoading } = useAuth()
+
+  const [folders, setFolders] = useState<Folder[]>([])
+  const [docs, setDocs] = useState<Doc[]>([])
+  const [currentDoc, setCurrentDoc] = useState<Doc | null>(null)
   const [isDark, setIsDark] = useState(false)
 
-  const docId = id
+  const [foldersLoading, setFoldersLoading] = useState(false)
+  const [docsLoading, setDocsLoading] = useState(false)
+  const [docLoading, setDocLoading] = useState(false)
+  const [versionHistoryOpen, setVersionHistoryOpen] = useState(false)
 
-  const { onlineUsers, connected } = useSocket(docId, CURRENT_USER.id, CURRENT_USER.username)
+  const docId = id ? parseInt(id) : null
 
-  const currentDoc = docs.find((d) => d.id === parseInt(id || '0'))
+  const collaboration = useCollaboration(docId ?? undefined)
+  const { onlineUsers, connected } = collaboration
 
   useEffect(() => {
-    const saved = localStorage.getItem(`comments_${id}`)
-    if (saved) {
-      try {
-        setComments(JSON.parse(saved))
-      } catch {
-        setComments([])
-      }
-    }
-
     const isDarkMode = document.documentElement.classList.contains('dark')
     setIsDark(isDarkMode)
-  }, [id])
+  }, [])
+
+  const loadFolders = useCallback(async () => {
+    try {
+      setFoldersLoading(true)
+      const tree = await getFoldersTree()
+      setFolders(tree)
+    } catch (error) {
+      console.error('加载文件夹树失败:', error)
+    } finally {
+      setFoldersLoading(false)
+    }
+  }, [])
+
+  const loadDocs = useCallback(async () => {
+    try {
+      setDocsLoading(true)
+      const allDocs = await listDocs()
+      setDocs(allDocs)
+    } catch (error) {
+      console.error('加载文档列表失败:', error)
+    } finally {
+      setDocsLoading(false)
+    }
+  }, [])
+
+  const loadCurrentDoc = useCallback(async (docIdNum: number) => {
+    try {
+      setDocLoading(true)
+      const doc = await getDoc(docIdNum)
+      setCurrentDoc(doc)
+      setDocs((prev) => {
+        const exists = prev.find((d) => d.id === doc.id)
+        if (exists) {
+          return prev.map((d) => (d.id === doc.id ? doc : d))
+        }
+        return [doc, ...prev]
+      })
+    } catch (error) {
+      console.error(`加载文档 ${docIdNum} 失败:`, error)
+      setCurrentDoc(null)
+    } finally {
+      setDocLoading(false)
+    }
+  }, [])
 
   useEffect(() => {
-    localStorage.setItem(`comments_${id}`, JSON.stringify(comments))
-  }, [comments, id])
+    if (authLoading || !currentUser) return
+    void loadFolders()
+    void loadDocs()
+  }, [authLoading, currentUser, loadFolders, loadDocs])
+
+  useEffect(() => {
+    if (!docId) {
+      setCurrentDoc(null)
+      return
+    }
+    void loadCurrentDoc(docId)
+  }, [docId, loadCurrentDoc])
 
   const toggleDarkMode = () => {
     const root = document.documentElement
@@ -137,84 +111,64 @@ function EditorPage() {
     }
   }
 
-  const handleSave = (content: string, title: string) => {
-    if (!currentDoc) return
-    setDocs((prev) =>
-      prev.map((d) =>
-        d.id === currentDoc.id
-          ? { ...d, content, title, updatedAt: new Date().toISOString(), version: d.version + 1 }
-          : d
-      )
-    )
-  }
-
-  const handleCreateDoc = (folderId: number | null) => {
-    const newDoc: Doc = {
-      id: Date.now(),
-      title: '未命名文档',
-      content: '',
-      folderId,
-      createdBy: CURRENT_USER.id,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      version: 1,
-    }
-    setDocs((prev) => [newDoc, ...prev])
-    navigate(`/doc/${newDoc.id}`)
-  }
-
-  const handleCreateFolder = (parentId: number | null) => {
-    const name = prompt('请输入文件夹名称：')
-    if (!name) return
-    const newFolder: Folder = {
-      id: Date.now(),
-      name,
-      parentId,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      children: [],
-    }
-    if (parentId === null) {
-      setFolders((prev) => [...prev, newFolder])
-    } else {
-      const addChild = (folders: Folder[]): Folder[] => {
-        return folders.map((f) => {
-          if (f.id === parentId) {
-            return { ...f, children: [...(f.children || []), newFolder] }
-          }
-          if (f.children) {
-            return { ...f, children: addChild(f.children) }
-          }
-          return f
-        })
+  const handleSave = useCallback(
+    async (content: string, title: string) => {
+      if (!docId || !currentDoc) return
+      try {
+        const updated = await updateDoc(docId, { title, content })
+        setCurrentDoc(updated)
+        setDocs((prev) => prev.map((d) => (d.id === docId ? updated : d)))
+      } catch (error) {
+        console.error('保存文档失败:', error)
       }
-      setFolders(addChild)
-    }
-  }
+    },
+    [docId, currentDoc]
+  )
 
-  const handleAddComment = (content: string, _mentions?: number[]) => {
-    const newComment: Comment = {
-      id: Date.now(),
-      docId: parseInt(id || '0'),
-      userId: CURRENT_USER.id,
-      user: CURRENT_USER,
-      content,
-      resolved: false,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    }
-    setComments((prev) => [...prev, newComment])
-  }
+  const handleCreateDoc = useCallback(
+    async (folderId: number | null) => {
+      if (!currentUser) return
+      try {
+        const newDoc = await createDoc({
+          title: '未命名文档',
+          content: '',
+          folder_id: folderId ?? undefined,
+        })
+        setDocs((prev) => [newDoc, ...prev])
+        navigate(`/doc/${newDoc.id}`)
+      } catch (error) {
+        console.error('创建文档失败:', error)
+      }
+    },
+    [currentUser, navigate]
+  )
 
-  const handleResolveComment = (commentId: number) => {
-    setComments((prev) =>
-      prev.map((c) => (c.id === commentId ? { ...c, resolved: true, updatedAt: new Date().toISOString() } : c))
-    )
-  }
+  const handleCreateFolder = useCallback(
+    async (parentId: number | null) => {
+      const name = prompt('请输入文件夹名称：')
+      if (!name) return
+      try {
+        await createFolder({
+          name,
+          parent_id: parentId ?? undefined,
+        })
+        await loadFolders()
+      } catch (error) {
+        console.error('创建文件夹失败:', error)
+      }
+    },
+    [loadFolders]
+  )
 
-  const handleDeleteComment = (commentId: number) => {
-    setComments((prev) => prev.filter((c) => c.id !== commentId))
-  }
+  const handleRollback = useCallback(
+    async () => {
+      if (!docId) return
+      await loadCurrentDoc(docId)
+    },
+    [docId, loadCurrentDoc]
+  )
+
+  const sidebarLoading = foldersLoading || docsLoading
 
   return (
     <div className="h-screen flex flex-col bg-gray-50 dark:bg-gray-900">
@@ -230,7 +184,7 @@ function EditorPage() {
             </svg>
           </Link>
           <div className="h-6 w-px bg-gray-200 dark:bg-gray-700" />
-          <PresenceAvatars users={onlineUsers as PresenceUser[]} currentUser={CURRENT_USER} />
+          <PresenceAvatars users={onlineUsers as PresenceUser[]} />
           <span
             className={`text-xs px-2 py-0.5 rounded-full ${
               connected ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400' : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'
@@ -249,6 +203,17 @@ function EditorPage() {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
             </svg>
           </Link>
+          {docId && (
+            <button
+              onClick={() => setVersionHistoryOpen(true)}
+              className="p-1.5 rounded hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300 transition-colors"
+              title="版本历史"
+            >
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+            </button>
+          )}
           <button
             onClick={toggleDarkMode}
             className="p-1.5 rounded hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300 transition-colors"
@@ -267,9 +232,9 @@ function EditorPage() {
           <div className="h-6 w-px bg-gray-200 dark:bg-gray-700 mx-1" />
           <div
             className="w-7 h-7 rounded-full flex items-center justify-center text-white text-xs font-semibold"
-            style={{ backgroundColor: CURRENT_USER.color }}
+            style={{ backgroundColor: currentUser?.color || '#3b82f6' }}
           >
-            {CURRENT_USER.username[0]?.toUpperCase()}
+            {currentUser?.username?.[0]?.toUpperCase() || 'U'}
           </div>
         </div>
       </header>
@@ -283,32 +248,46 @@ function EditorPage() {
         />
 
         <main className="flex-1 overflow-hidden">
-          {currentDoc && docId ? (
+          {docLoading ? (
+            <div className="h-full flex items-center justify-center">
+              <div className="flex flex-col items-center gap-3">
+                <svg className="animate-spin h-8 w-8 text-blue-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                </svg>
+                <span className="text-sm text-gray-500 dark:text-gray-400">加载文档中...</span>
+              </div>
+            </div>
+          ) : currentDoc && docId ? (
             <Editor
-              docId={docId}
+              docId={String(docId)}
               initialContent={currentDoc.content}
               initialTitle={currentDoc.title}
               onSave={handleSave}
+              collaboration={collaboration}
             />
           ) : (
             <div className="h-full flex items-center justify-center text-gray-400 dark:text-gray-500">
-              请选择一个文档进行编辑
+              {sidebarLoading ? '加载中...' : '请选择一个文档进行编辑'}
             </div>
           )}
         </main>
 
-        {docId && (
+        {docId && currentUser && (
           <CommentPanel
-            docId={parseInt(docId)}
-            comments={comments}
-            currentUser={CURRENT_USER}
-            users={MOCK_USERS}
-            onAddComment={handleAddComment}
-            onResolveComment={handleResolveComment}
-            onDeleteComment={handleDeleteComment}
+            docId={docId}
+            socket={collaboration.socket}
           />
         )}
       </div>
+
+      {docId && versionHistoryOpen && (
+        <VersionHistory
+          docId={docId}
+          onClose={() => setVersionHistoryOpen(false)}
+          onRollback={handleRollback}
+        />
+      )}
     </div>
   )
 }

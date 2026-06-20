@@ -1,116 +1,20 @@
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useCallback } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import Fuse from 'fuse.js'
-import type { Doc, Folder, User, SearchResult } from '../types'
-
-const CURRENT_USER: User = {
-  id: 1,
-  username: 'user1',
-  color: '#3b82f6',
-}
-
-const MOCK_DOCS: Doc[] = [
-  {
-    id: 1,
-    title: '项目计划文档',
-    content: '# 项目计划\n\n这是项目的整体规划，包含时间线、里程碑和资源分配。',
-    folderId: null,
-    createdBy: 1,
-    createdAt: '2024-01-15T10:30:00Z',
-    updatedAt: '2024-01-20T14:20:00Z',
-    lastEditedBy: 1,
-    version: 3,
-  },
-  {
-    id: 2,
-    title: '技术架构设计',
-    content: '# 技术架构\n\n## 概述\n\n本项目采用前后端分离架构，前端使用 React，后端使用 Node.js。',
-    folderId: 1,
-    createdBy: 1,
-    createdAt: '2024-01-10T09:00:00Z',
-    updatedAt: '2024-01-19T16:45:00Z',
-    lastEditedBy: 2,
-    version: 5,
-  },
-  {
-    id: 3,
-    title: '会议纪要 - 第一周',
-    content: '# 会议纪要\n\n日期：2024年1月15日\n\n## 议题\n\n1. 项目进度汇报\n2. 下周计划安排',
-    folderId: null,
-    createdBy: 2,
-    createdAt: '2024-01-15T11:00:00Z',
-    updatedAt: '2024-01-15T12:30:00Z',
-    lastEditedBy: 1,
-    version: 1,
-  },
-  {
-    id: 4,
-    title: 'API 接口文档',
-    content: '# API 文档\n\n## 用户接口\n\n### GET /api/users\n\n获取用户列表。\n\n### POST /api/users\n\n创建新用户。',
-    folderId: 2,
-    createdBy: 1,
-    createdAt: '2024-01-08T14:00:00Z',
-    updatedAt: '2024-01-18T10:15:00Z',
-    lastEditedBy: 1,
-    version: 7,
-  },
-  {
-    id: 5,
-    title: '需求规格说明书',
-    content: '# 需求规格\n\n## 功能需求\n\n1. 用户登录和注册\n2. 文档创建和编辑\n3. 多人实时协作',
-    folderId: 1,
-    createdBy: 1,
-    createdAt: '2024-01-05T08:30:00Z',
-    updatedAt: '2024-01-17T15:30:00Z',
-    lastEditedBy: 3,
-    version: 4,
-  },
-  {
-    id: 6,
-    title: '数据库设计文档',
-    content: '# 数据库设计\n\n## 数据表\n\n### users 表\n\n存储用户信息。',
-    folderId: 1,
-    createdBy: 1,
-    createdAt: '2024-01-06T10:00:00Z',
-    updatedAt: '2024-01-16T09:00:00Z',
-    lastEditedBy: 1,
-    version: 2,
-  },
-]
-
-const MOCK_FOLDERS: Folder[] = [
-  {
-    id: 1,
-    name: '项目文档',
-    parentId: null,
-    createdAt: '2024-01-01T00:00:00Z',
-    updatedAt: '2024-01-20T00:00:00Z',
-  },
-  {
-    id: 2,
-    name: '技术文档',
-    parentId: null,
-    createdAt: '2024-01-01T00:00:00Z',
-    updatedAt: '2024-01-18T00:00:00Z',
-  },
-]
-
-function formatDate(dateStr: string): string {
-  return new Date(dateStr).toLocaleDateString('zh-CN', {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-  })
-}
+import debounce from 'lodash.debounce'
+import { useAuth } from '../context/AuthContext'
+import { searchDocs, listDocs } from '../lib/api'
+import { formatDate } from '../lib/utils'
+import type { Doc, SearchResult } from '../types'
 
 function SearchPage() {
   const navigate = useNavigate()
+  const { user } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
   const queryParam = searchParams.get('q') || ''
 
   const [query, setQuery] = useState(queryParam)
-  const [docs, setDocs] = useState<Doc[]>(MOCK_DOCS)
-  const [folders, setFolders] = useState<Folder[]>(MOCK_FOLDERS)
+  const [results, setResults] = useState<SearchResult[]>([])
+  const [loading, setLoading] = useState(false)
   const [isDark, setIsDark] = useState(false)
 
   useEffect(() => {
@@ -118,53 +22,46 @@ function SearchPage() {
     setIsDark(isDarkMode)
   }, [])
 
-  const searchItems = useMemo(() => {
-    const items: Array<{ type: 'doc' | 'folder'; id: number; title: string; content?: string; updatedAt: string }> = [
-      ...docs.map((d) => ({
-        type: 'doc' as const,
-        id: d.id,
-        title: d.title,
-        content: d.content,
-        updatedAt: d.updatedAt,
-      })),
-      ...folders.map((f) => ({
-        type: 'folder' as const,
-        id: f.id,
-        title: f.name,
-        updatedAt: f.updatedAt,
-      })),
-    ]
-    return items
-  }, [docs, folders])
-
-  const fuse = useMemo(() => {
-    return new Fuse(searchItems, {
-      keys: [
-        { name: 'title', weight: 0.7 },
-        { name: 'content', weight: 0.3 },
-      ],
-      threshold: 0.3,
-      includeMatches: true,
-    })
-  }, [searchItems])
-
-  const results = useMemo((): SearchResult[] => {
-    if (!query.trim()) {
-      return searchItems.map((item) => ({
-        type: item.type,
-        id: item.id,
-        title: item.title,
-        updatedAt: item.updatedAt,
-      }))
+  const fetchResults = useCallback(async (q: string) => {
+    setLoading(true)
+    try {
+      if (q.trim()) {
+        const data = await searchDocs(q)
+        setResults(data)
+      } else {
+        const docs: Doc[] = await listDocs()
+        const mapped: SearchResult[] = docs.map((doc) => ({
+          type: 'doc',
+          id: doc.id,
+          title: doc.title,
+          updatedAt: doc.updatedAt,
+        }))
+        setResults(mapped)
+      }
+    } catch (err) {
+      console.error('Search failed:', err)
+      setResults([])
+    } finally {
+      setLoading(false)
     }
-    return fuse.search(query).map((result) => ({
-      type: result.item.type,
-      id: result.item.id,
-      title: result.item.title,
-      matches: result.matches?.map((m) => (m.value as string) || ''),
-      updatedAt: result.item.updatedAt,
-    }))
-  }, [query, fuse, searchItems])
+  }, [])
+
+  const debouncedFetch = useMemo(
+    () => debounce((q: string) => {
+      void fetchResults(q)
+    }, 300),
+    [fetchResults]
+  )
+
+  useEffect(() => {
+    void fetchResults(queryParam)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      debouncedFetch.cancel()
+    }
+  }, [debouncedFetch])
 
   const handleQueryChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const value = e.target.value
@@ -174,11 +71,14 @@ function SearchPage() {
     } else {
       setSearchParams({})
     }
+    debouncedFetch(value)
   }
 
   const handleClear = () => {
     setQuery('')
     setSearchParams({})
+    debouncedFetch.cancel()
+    void fetchResults('')
   }
 
   const toggleDarkMode = () => {
@@ -192,9 +92,9 @@ function SearchPage() {
     }
   }
 
-  const highlightText = (text: string, query: string): React.ReactNode => {
-    if (!query.trim()) return text
-    const regex = new RegExp(`(${query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi')
+  const highlightText = (text: string, kw: string): React.ReactNode => {
+    if (!kw.trim()) return text
+    const regex = new RegExp(`(${kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi')
     const parts = text.split(regex)
     return parts.map((part, i) =>
       regex.test(part) ? (
@@ -206,6 +106,16 @@ function SearchPage() {
       )
     )
   }
+
+  const getSnippet = (result: SearchResult): string | null => {
+    if (result.matches && result.matches.length > 0) {
+      return result.matches[0]
+    }
+    return null
+  }
+
+  const docCount = results.filter((r) => r.type === 'doc').length
+  const folderCount = results.filter((r) => r.type === 'folder').length
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
@@ -263,39 +173,53 @@ function SearchPage() {
               </svg>
             )}
           </button>
-          <div
-            className="w-8 h-8 rounded-full flex items-center justify-center text-white text-sm font-semibold"
-            style={{ backgroundColor: CURRENT_USER.color }}
-          >
-            {CURRENT_USER.username[0]?.toUpperCase()}
-          </div>
+          {user && (
+            <div
+              className="w-8 h-8 rounded-full flex items-center justify-center text-white text-sm font-semibold"
+              style={{ backgroundColor: user.color || '#3b82f6' }}
+            >
+              {user.username[0]?.toUpperCase()}
+            </div>
+          )}
         </div>
       </header>
 
       <main className="max-w-4xl mx-auto px-6 py-6">
         <div className="flex items-center justify-between mb-4">
           <p className="text-sm text-gray-500 dark:text-gray-400">
-            {query ? `找到 ${results.length} 个结果` : `共 ${results.length} 个项目`}
+            {loading ? '搜索中...' : query ? `找到 ${results.length} 个结果` : `共 ${results.length} 个项目`}
           </p>
           {results.length > 0 && (
             <div className="flex items-center gap-2 text-sm">
-              <span className="flex items-center gap-1 px-2 py-1 rounded bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400">
-                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                </svg>
-                {results.filter((r) => r.type === 'doc').length} 个文档
-              </span>
-              <span className="flex items-center gap-1 px-2 py-1 rounded bg-yellow-50 dark:bg-yellow-900/30 text-yellow-600 dark:text-yellow-400">
-                <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20">
-                  <path d="M2 6a2 2 0 012-2h5l2 2h5a2 2 0 012 2v6a2 2 0 01-2 2H4a2 2 0 01-2-2V6z" />
-                </svg>
-                {results.filter((r) => r.type === 'folder').length} 个文件夹
-              </span>
+              {docCount > 0 && (
+                <span className="flex items-center gap-1 px-2 py-1 rounded bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400">
+                  <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                  </svg>
+                  {docCount} 个文档
+                </span>
+              )}
+              {folderCount > 0 && (
+                <span className="flex items-center gap-1 px-2 py-1 rounded bg-yellow-50 dark:bg-yellow-900/30 text-yellow-600 dark:text-yellow-400">
+                  <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20">
+                    <path d="M2 6a2 2 0 012-2h5l2 2h5a2 2 0 012 2v6a2 2 0 01-2 2H4a2 2 0 01-2-2V6z" />
+                  </svg>
+                  {folderCount} 个文件夹
+                </span>
+              )}
             </div>
           )}
         </div>
 
-        {results.length === 0 ? (
+        {loading ? (
+          <div className="text-center py-16 bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700">
+            <svg className="w-16 h-16 mx-auto text-gray-300 dark:text-gray-600 mb-4 animate-spin" fill="none" viewBox="0 0 24 24">
+              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+            </svg>
+            <p className="text-gray-500 dark:text-gray-400">正在搜索...</p>
+          </div>
+        ) : results.length === 0 ? (
           <div className="text-center py-16 bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700">
             <svg className="w-16 h-16 mx-auto text-gray-300 dark:text-gray-600 mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
@@ -350,9 +274,9 @@ function SearchPage() {
                         {result.type === 'doc' ? '文档' : '文件夹'}
                       </span>
                     </div>
-                    {result.matches && result.matches.length > 0 && (
+                    {getSnippet(result) && (
                       <p className="text-sm text-gray-500 dark:text-gray-400 truncate mt-1">
-                        ...{highlightText(result.matches[0].slice(0, 120), query)}...
+                        ...{highlightText(getSnippet(result)!.slice(0, 120), query)}...
                       </p>
                     )}
                   </div>
