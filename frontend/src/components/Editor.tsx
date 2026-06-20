@@ -26,6 +26,7 @@ function EditorComponent({ docId, initialContent = '', initialTitle = '未命名
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null)
   const decorationsRef = useRef<string[]>([])
   const contentWidgetsRef = useRef<Map<string, editor.IContentWidget>>(new Map())
+  const cursorPositionsRef = useRef<Map<string, { lineNumber: number; column: number }>>(new Map())
   const [title, setTitle] = useState(initialTitle)
   const [content, setContent] = useState(initialContent)
   const [saved, setSaved] = useState(true)
@@ -45,6 +46,22 @@ function EditorComponent({ docId, initialContent = '', initialTitle = '未命名
   })
 
   useEffect(() => {
+    setTitle(initialTitle)
+    setContent(initialContent)
+    setSaved(true)
+    const editor = editorRef.current
+    if (editor) {
+      editor.setValue(initialContent)
+      contentWidgetsRef.current.forEach((widget) => {
+        editor.removeContentWidget(widget)
+      })
+      contentWidgetsRef.current.clear()
+      cursorPositionsRef.current.clear()
+      decorationsRef.current = editor.deltaDecorations(decorationsRef.current, [])
+    }
+  }, [docId, initialContent, initialTitle])
+
+  useEffect(() => {
     const isDarkMode = document.documentElement.classList.contains('dark')
     setIsDark(isDarkMode)
   }, [])
@@ -53,7 +70,7 @@ function EditorComponent({ docId, initialContent = '', initialTitle = '未命名
     const editor = editorRef.current
     if (!editor) return
 
-    const filteredCursors = remoteCursors.filter((c) => c.userId !== currentUserId)
+    const filteredCursors = remoteCursors.filter((c) => c.userId !== currentUserId && c.socketId)
 
     const oldWidgetKeys = new Set(contentWidgetsRef.current.keys())
     const newWidgetKeys = new Set(filteredCursors.map((c) => String(c.socketId)))
@@ -64,6 +81,7 @@ function EditorComponent({ docId, initialContent = '', initialTitle = '未命名
         if (widget) {
           editor.removeContentWidget(widget)
           contentWidgetsRef.current.delete(key)
+          cursorPositionsRef.current.delete(key)
         }
       }
     })
@@ -73,21 +91,25 @@ function EditorComponent({ docId, initialContent = '', initialTitle = '未命名
       const widgetKey = String(cursor.socketId)
 
       if (!contentWidgetsRef.current.has(widgetKey)) {
-        const domNode = document.createElement('div')
-        domNode.style.position = 'absolute'
-        domNode.style.top = '-20px'
-        domNode.style.left = '0'
-        domNode.style.whiteSpace = 'nowrap'
-        domNode.style.padding = '2px 6px'
-        domNode.style.borderRadius = '3px'
-        domNode.style.fontSize = '11px'
-        domNode.style.fontWeight = '500'
-        domNode.style.color = '#fff'
-        domNode.style.backgroundColor = cursor.color
-        domNode.style.pointerEvents = 'none'
-        domNode.style.zIndex = '1000'
-        domNode.style.boxShadow = '0 1px 3px rgba(0,0,0,0.3)'
-        domNode.textContent = cursor.username
+        const posRef = { lineNumber: line, column }
+        cursorPositionsRef.current.set(widgetKey, posRef)
+
+        const labelNode = document.createElement('div')
+        labelNode.style.position = 'absolute'
+        labelNode.style.top = '-20px'
+        labelNode.style.left = '0'
+        labelNode.style.whiteSpace = 'nowrap'
+        labelNode.style.padding = '2px 6px'
+        labelNode.style.borderRadius = '3px'
+        labelNode.style.fontSize = '11px'
+        labelNode.style.fontWeight = '500'
+        labelNode.style.color = '#fff'
+        labelNode.style.backgroundColor = cursor.color
+        labelNode.style.pointerEvents = 'none'
+        labelNode.style.zIndex = '1000'
+        labelNode.style.boxShadow = '0 1px 3px rgba(0,0,0,0.3)'
+        labelNode.textContent = cursor.username
+        labelNode.className = 'remote-cursor-label'
 
         const lineHeight = 20
         const cursorLine = document.createElement('div')
@@ -99,33 +121,39 @@ function EditorComponent({ docId, initialContent = '', initialTitle = '未命名
         cursorLine.style.backgroundColor = cursor.color
         cursorLine.style.pointerEvents = 'none'
         cursorLine.style.zIndex = '999'
+        cursorLine.className = 'remote-cursor-line'
 
         const container = document.createElement('div')
         container.style.position = 'relative'
         container.appendChild(cursorLine)
-        container.appendChild(domNode)
+        container.appendChild(labelNode)
 
         const widget: editor.IContentWidget = {
           getId: () => `remote-cursor-${widgetKey}`,
           getDomNode: () => container,
           getPosition: () => ({
-            position: { lineNumber: line, column },
+            position: posRef,
             preference: [monaco.editor.ContentWidgetPositionPreference.EXACT],
           }),
         }
         editor.addContentWidget(widget)
         contentWidgetsRef.current.set(widgetKey, widget)
       } else {
+        const posRef = cursorPositionsRef.current.get(widgetKey)
+        if (posRef) {
+          posRef.lineNumber = line
+          posRef.column = column
+        }
         const widget = contentWidgetsRef.current.get(widgetKey)
         if (widget) {
           const domNode = widget.getDomNode()
           if (domNode) {
-            const labelNode = domNode.querySelector('div:nth-child(2)')
+            const labelNode = domNode.querySelector('.remote-cursor-label') as HTMLElement
             if (labelNode) {
               labelNode.textContent = cursor.username
               labelNode.style.backgroundColor = cursor.color
             }
-            const cursorNode = domNode.querySelector('div:nth-child(1)')
+            const cursorNode = domNode.querySelector('.remote-cursor-line') as HTMLElement
             if (cursorNode) {
               cursorNode.style.backgroundColor = cursor.color
             }

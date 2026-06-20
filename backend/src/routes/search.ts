@@ -6,7 +6,6 @@ const router = Router();
 
 router.get('/', authenticateToken, (req: AuthRequest, res: Response) => {
   const { q } = req.query;
-  const userId = req.user!.id;
 
   if (!q || typeof q !== 'string' || !q.trim()) {
     res.status(400).json({ error: '搜索关键词不能为空' });
@@ -20,14 +19,14 @@ router.get('/', authenticateToken, (req: AuthRequest, res: Response) => {
     .prepare(
       `SELECT id, folder_id, title, created_at, updated_at
        FROM docs
-       WHERE user_id = ? AND is_deleted = 0
+       WHERE is_deleted = 0
          AND (title LIKE ? OR content LIKE ?)
        ORDER BY
          CASE WHEN title LIKE ? THEN 0 ELSE 1 END,
          updated_at DESC
        LIMIT 50`
     )
-    .all([userId, likeQuery, likeQuery, likeQuery]);
+    .all([likeQuery, likeQuery, likeQuery]);
 
   const resultsWithSnippets = results.map((doc: any) => {
     const fullDoc = db.prepare('SELECT content FROM docs WHERE id = ?').get([doc.id]) as any;

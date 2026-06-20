@@ -235,6 +235,7 @@ export function initCollaboration(httpServer: HTTPServer) {
     socket.on('cursor:position', ({ docId, position }: { docId: number; position: any }) => {
       socket.to(`doc:${docId}`).emit('cursor:position', {
         userId: user.id,
+        socketId: socket.id,
         username: user.username,
         displayName: user.displayName,
         position,
